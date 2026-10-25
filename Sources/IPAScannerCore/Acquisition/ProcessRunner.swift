@@ -65,13 +65,22 @@ public enum ProcessRunner {
     do {
       try process.run()
     } catch {
+      // Close write ends so the reader threads see EOF instead of blocking forever.
+      try? out.fileHandleForWriting.close()
+      try? err.fileHandleForWriting.close()
       throw ProcessRunnerError.launchFailed(error.localizedDescription)
     }
+    // Linux keeps the parent write ends open, so readers would never see EOF without this.
+    try? out.fileHandleForWriting.close()
+    try? err.fileHandleForWriting.close()
     var timedOut = false
+    // shortcut: only the direct child is signalled; grandchildren that ignore the parent's death can
+    // outlive the timeout. Upgrade to a process group (posix_spawn + killpg) if ipatool starts forking.
     if exited.wait(timeout: .now() + timeout) == .timedOut {
       timedOut = true
       process.terminate()
-      if exited.wait(timeout: .now() + 5) == .timedOut {
+      // SIGTERM can be ignored (dispositions are inherited, e.g. under some test runners), so escalate fast.
+      if exited.wait(timeout: .now() + 1) == .timedOut {
         kill(process.processIdentifier, SIGKILL)
         exited.wait()
       }

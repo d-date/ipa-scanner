@@ -33,13 +33,19 @@ public final class ScanContext: @unchecked Sendable {
   /// Limit for any single plist/text file plugins parse.
   public let maxParseBytes: UInt64 = 16 << 20
   /// Limit for any single Mach-O loaded into memory.
-  public let maxBinaryBytes: UInt64 = 1 << 30
+  public let maxBinaryBytes: UInt64 = 512 << 20
+  /// Cumulative decompression budget across all plugin reads (overlapping zip entries can make a small
+  /// IPA decompress the same data repeatedly).
+  public let maxTotalReadBytes: UInt64
+
+  private var totalRead: UInt64 = 0
 
   private let lock = NSLock()
   private var machOCache: [String: Result<MachOFile, Error>] = [:]
 
   public init(ipaPath: URL, limits: ExtractionLimits = .default) throws {
     self.ipaPath = ipaPath
+    maxTotalReadBytes = limits.maxTotalUncompressedBytes * 2
     do {
       archive = try SafeArchive(url: ipaPath, limits: limits)
     } catch let e as SafeUnzipError {
@@ -51,7 +57,8 @@ public final class ScanContext: @unchecked Sendable {
     let roots = Set(
       archive.entries.compactMap { entry -> String? in
         let parts = entry.path.split(separator: "/")
-        guard parts.count >= 2, parts[0] == "Payload", parts[1].hasSuffix(".app") else {
+        // Require content below the bundle so a stray file named `Payload/X.app` cannot block the scan.
+        guard parts.count >= 3, parts[0] == "Payload", parts[1].hasSuffix(".app") else {
           return nil
         }
         return "Payload/\(parts[1])"
@@ -92,7 +99,14 @@ public final class ScanContext: @unchecked Sendable {
   }
 
   public func read(_ path: String, maxBytes: UInt64? = nil) throws -> Data {
-    try archive.read(path, maxBytes: maxBytes ?? maxParseBytes)
+    let data = try archive.read(path, maxBytes: maxBytes ?? maxParseBytes)
+    lock.lock()
+    defer { lock.unlock() }
+    totalRead += UInt64(data.count)
+    guard totalRead <= maxTotalReadBytes else {
+      throw ScanError.archive(.totalSizeExceeded(totalRead))
+    }
+    return data
   }
 
   public func plist(at path: String) -> [String: Any]? {
@@ -105,7 +119,9 @@ public final class ScanContext: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     if let cached = machOCache[path] { return cached }
-    let result = Result { try MachOFile(data: try archive.read(path, maxBytes: maxBinaryBytes)) }
+    lock.unlock()
+    let result = Result { try MachOFile(data: try read(path, maxBytes: maxBinaryBytes)) }
+    lock.lock()
     machOCache[path] = result
     return result
   }

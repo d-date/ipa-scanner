@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(Glibc)
+  import Glibc
+#endif
+
 /// Removes values that must never reach logs or reports (account e-mails, tokens, long opaque strings).
 public enum Redactor {
   public static func redact(_ text: String) -> String {
@@ -77,7 +81,7 @@ public struct Ipatool: Sendable {
   /// Looks the app up through `ipatool search`; exact bundle-id match only.
   public func lookup(bundleID: String) -> AppMetadata? {
     struct SearchOutput: Decodable { var apps: [AppMetadata]? }
-    guard let out = try? run(["--format", "json", "search", bundleID, "--limit", "10"]),
+    guard let out = try? run(["--format", "json", "search", "--limit", "10", "--", bundleID]),
       out.exitCode == 0
     else {
       return nil
@@ -94,10 +98,11 @@ public struct Ipatool: Sendable {
 
   /// Downloads with retries. Returns the number of attempts used.
   public func download(_ target: Target, to output: URL, purchase: Bool = false) throws -> Int {
-    var args = ["--format", "json", "download", "--output", output.path]
+    // `--flag=value` keeps values that start with "-" from being parsed as options.
+    var args = ["--format", "json", "download", "--output=\(output.path)"]
     switch target {
-    case .appID(let id): args += ["--app-id", id]
-    case .bundleID(let id): args += ["--bundle-identifier", id]
+    case .appID(let id): args.append("--app-id=\(id)")
+    case .bundleID(let id): args.append("--bundle-identifier=\(id)")
     }
     if purchase { args.append("--purchase") }
     var lastError = ""
@@ -125,8 +130,8 @@ public struct Ipatool: Sendable {
   public func fairplayDecrypt(input: URL, model: URL, output: URL, report: URL) throws {
     let out = try run(
       [
-        "--format", "json", "fairplay-decrypt", "--input", input.path, "--model", model.path,
-        "--output", output.path, "--report", report.path,
+        "--format", "json", "fairplay-decrypt", "--input=\(input.path)", "--model=\(model.path)",
+        "--output=\(output.path)", "--report=\(report.path)",
       ], timeout: downloadTimeout)
     guard out.exitCode == 0, !out.timedOut, FileManager.default.fileExists(atPath: output.path)
     else {
@@ -154,7 +159,8 @@ public struct Acquirer: Sendable {
         "ipatool not found; install it or pass --ipatool PATH (or scan a local file with --ipa)")
     }
     var info = AcquisitionInfo(method: "ipatool")
-    info.ipatoolPath = ipatool.executable.path
+    // Basename only: reports get shared and the full path can contain the local user name.
+    info.ipatoolPath = ipatool.executable.lastPathComponent
     info.ipatoolVersion = ipatool.version()
     guard ipatool.isAuthenticated() else {
       throw ScanError.acquisition("ipatool is not authenticated; run `ipatool auth login` first")
@@ -162,21 +168,22 @@ public struct Acquirer: Sendable {
     let name: String
     switch target {
     case .appID(let id):
-      guard id.allSatisfy(\.isNumber) else {
+      guard id.range(of: #"\A[0-9]{1,20}\z"#, options: .regularExpression) != nil else {
         throw ScanError.acquisition("App Store ID must be numeric")
       }
       info.appID = id
       name = id
     case .bundleID(let id):
-      guard id.range(of: #"^[A-Za-z0-9.-]{1,255}$"#, options: .regularExpression) != nil else {
+      guard
+        id.range(of: #"\A[A-Za-z0-9][A-Za-z0-9.-]{0,254}\z"#, options: .regularExpression) != nil
+      else {
         throw ScanError.acquisition("invalid bundle identifier")
       }
       info.bundleID = id
       name = id
       if let meta = ipatool.lookup(bundleID: id), let appID = meta.id { info.appID = String(appID) }
     }
-    try FileManager.default.createDirectory(
-      at: workDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try Self.preparePrivateDirectory(workDirectory)
     let encrypted = workDirectory.appendingPathComponent("\(name).ipa")
     info.attempts = try ipatool.download(target, to: encrypted, purchase: purchase)
     info.downloadedAt = ISO8601DateFormatter().string(from: Date())
@@ -201,6 +208,23 @@ public struct Acquirer: Sendable {
       info.fairplay = "failed"
       info.fairplayDetail = "\(error)"
       return (encrypted, info)
+    }
+  }
+
+  /// Creates `dir` with 0700, or accepts an existing one only if it is a real directory owned by us;
+  /// otherwise another local user could read or swap the downloaded IPA.
+  static func preparePrivateDirectory(_ dir: URL) throws {
+    var st = stat()
+    if lstat(dir.path, &st) == 0 {
+      guard st.st_mode & S_IFMT == S_IFDIR, st.st_uid == getuid() else {
+        throw ScanError.acquisition("\(dir.path) is not a directory owned by the current user")
+      }
+      guard chmod(dir.path, 0o700) == 0 else {
+        throw ScanError.acquisition("cannot chmod \(dir.path)")
+      }
+    } else {
+      try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
   }
 }

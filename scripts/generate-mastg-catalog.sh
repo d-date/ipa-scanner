@@ -23,4 +23,5 @@ sha="$(git rev-parse --short=8 HEAD)"; date="$(git log -1 --format=%cs)"
   echo '  ]'
   echo '}'
 } > "$out"
+swift format format -i "$out"
 echo "wrote $out"
