@@ -31,7 +31,9 @@ public struct Region: Codable, Sendable, Hashable {
   public var startColumn: Int?
   public var endLine: Int?
   public var endColumn: Int?
-  public init(startLine: Int? = nil, startColumn: Int? = nil, endLine: Int? = nil, endColumn: Int? = nil) {
+  public init(
+    startLine: Int? = nil, startColumn: Int? = nil, endLine: Int? = nil, endColumn: Int? = nil
+  ) {
     self.startLine = startLine
     self.startColumn = startColumn
     self.endLine = endLine
@@ -71,7 +73,8 @@ public struct ReportingDescriptor: Codable, Sendable, Hashable {
   public var properties: PropertyBag?
   public init(
     id: String, name: String? = nil, shortDescription: Message, fullDescription: Message? = nil,
-    help: Message? = nil, helpUri: String? = nil, defaultConfiguration: ReportingConfiguration? = nil,
+    help: Message? = nil, helpUri: String? = nil,
+    defaultConfiguration: ReportingConfiguration? = nil,
     properties: PropertyBag? = nil
   ) {
     self.id = id
@@ -92,7 +95,8 @@ public struct ToolComponent: Codable, Sendable, Hashable {
   public var informationUri: String?
   public var rules: [ReportingDescriptor]
   public init(
-    name: String, version: String? = nil, semanticVersion: String? = nil, informationUri: String? = nil,
+    name: String, version: String? = nil, semanticVersion: String? = nil,
+    informationUri: String? = nil,
     rules: [ReportingDescriptor] = []
   ) {
     self.name = name
@@ -119,7 +123,8 @@ public struct Result: Codable, Sendable, Hashable {
   public var properties: PropertyBag?
   public init(
     ruleId: String, ruleIndex: Int? = nil, level: Level? = nil, kind: Kind? = nil, message: Message,
-    locations: [Location]? = nil, partialFingerprints: [String: String]? = nil, properties: PropertyBag? = nil
+    locations: [Location]? = nil, partialFingerprints: [String: String]? = nil,
+    properties: PropertyBag? = nil
   ) {
     self.ruleId = ruleId
     self.ruleIndex = ruleIndex
@@ -145,7 +150,10 @@ public struct Invocation: Codable, Sendable, Hashable {
   public var executionSuccessful: Bool
   public var exitCode: Int?
   public var toolExecutionNotifications: [Notification]?
-  public init(executionSuccessful: Bool, exitCode: Int? = nil, toolExecutionNotifications: [Notification]? = nil) {
+  public init(
+    executionSuccessful: Bool, exitCode: Int? = nil,
+    toolExecutionNotifications: [Notification]? = nil
+  ) {
     self.executionSuccessful = executionSuccessful
     self.exitCode = exitCode
     self.toolExecutionNotifications = toolExecutionNotifications
@@ -171,7 +179,8 @@ public struct Run: Codable, Sendable, Hashable {
   public var originalUriBaseIds: [String: ArtifactLocation]?
   public var properties: PropertyBag?
   public init(
-    tool: Tool, results: [Result] = [], invocations: [Invocation]? = nil, artifacts: [Artifact]? = nil,
+    tool: Tool, results: [Result] = [], invocations: [Invocation]? = nil,
+    artifacts: [Artifact]? = nil,
     originalUriBaseIds: [String: ArtifactLocation]? = nil, properties: PropertyBag? = nil
   ) {
     self.tool = tool
@@ -197,7 +206,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
     case runs
   }
 
-  public init(version: String = SARIFLog.sarifVersion, schema: String = SARIFLog.schemaURI, runs: [Run]) {
+  public init(
+    version: String = SARIFLog.sarifVersion, schema: String = SARIFLog.schemaURI, runs: [Run]
+  ) {
     self.version = version
     self.schema = schema
     self.runs = runs
@@ -213,7 +224,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
   /// Structural problems only (not a full JSON-schema validation); empty means none found.
   public func validate() -> [String] {
     var problems: [String] = []
-    if version != Self.sarifVersion { problems.append("version must be \(Self.sarifVersion), got \"\(version)\"") }
+    if version != Self.sarifVersion {
+      problems.append("version must be \(Self.sarifVersion), got \"\(version)\"")
+    }
     for (r, run) in runs.enumerated() {
       let rules = run.tool.driver.rules
       var seen = Set<String>()
@@ -222,12 +235,15 @@ public struct SARIFLog: Codable, Sendable, Hashable {
       }
       for (i, result) in run.results.enumerated() {
         let at = "runs[\(r)].results[\(i)]"
-        if !seen.contains(result.ruleId) { problems.append("\(at): ruleId \"\(result.ruleId)\" is not defined in tool.driver.rules") }
+        if !seen.contains(result.ruleId) {
+          problems.append("\(at): ruleId \"\(result.ruleId)\" is not defined in tool.driver.rules")
+        }
         if let idx = result.ruleIndex {
           if !rules.indices.contains(idx) {
             problems.append("\(at): ruleIndex \(idx) is out of range")
           } else if rules[idx].id != result.ruleId {
-            problems.append("\(at): ruleIndex \(idx) refers to \"\(rules[idx].id)\", not \"\(result.ruleId)\"")
+            problems.append(
+              "\(at): ruleIndex \(idx) refers to \"\(rules[idx].id)\", not \"\(result.ruleId)\"")
           }
         }
         if result.message.text.isEmpty { problems.append("\(at): message.text must not be empty") }
@@ -236,7 +252,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
             problems.append("\(at).locations[\(l)]: invalid uri \"\(uri)\"")
           }
         }
-        if let line = result.locations?.compactMap({ $0.physicalLocation?.region?.startLine }).first(where: { $0 < 1 }) {
+        if let line = result.locations?.compactMap({ $0.physicalLocation?.region?.startLine })
+          .first(where: { $0 < 1 })
+        {
           problems.append("\(at): region.startLine must be >= 1, got \(line)")
         }
       }
@@ -246,6 +264,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
 
   // Foundation's URL(string:) percent-encodes bad input instead of failing, so check characters directly.
   private static func isValidURIReference(_ uri: String) -> Bool {
-    !uri.isEmpty && !uri.unicodeScalars.contains { $0.value <= 0x20 || $0.value == 0x7F || "\\<>\"{}|^`".unicodeScalars.contains($0) }
+    !uri.isEmpty
+      && !uri.unicodeScalars.contains {
+        $0.value <= 0x20 || $0.value == 0x7F || "\\<>\"{}|^`".unicodeScalars.contains($0)
+      }
   }
 }

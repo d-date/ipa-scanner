@@ -17,9 +17,9 @@ public enum HashAlgorithm: String, Codable, Sendable, Hashable {
   case sha256 = "SHA-256"
   case sha384 = "SHA-384"
   case sha512 = "SHA-512"
-  case sha3_256 = "SHA3-256"
-  case sha3_384 = "SHA3-384"
-  case sha3_512 = "SHA3-512"
+  case sha3x256 = "SHA3-256"
+  case sha3x384 = "SHA3-384"
+  case sha3x512 = "SHA3-512"
   case blake2b256 = "BLAKE2b-256"
   case blake2b384 = "BLAKE2b-384"
   case blake2b512 = "BLAKE2b-512"
@@ -30,9 +30,9 @@ public enum HashAlgorithm: String, Codable, Sendable, Hashable {
     switch self {
     case .md5: 32
     case .sha1: 40
-    case .sha256, .sha3_256, .blake2b256, .blake3: 64
-    case .sha384, .sha3_384, .blake2b384: 96
-    case .sha512, .sha3_512, .blake2b512: 128
+    case .sha256, .sha3x256, .blake2b256, .blake3: 64
+    case .sha384, .sha3x384, .blake2b384: 96
+    case .sha512, .sha3x512, .blake2b512: 128
     }
   }
 }
@@ -134,8 +134,10 @@ public struct Component: Codable, Sendable, Hashable {
   }
 
   public init(
-    type: ComponentType, bomRef: String? = nil, name: String, version: String? = nil, group: String? = nil,
-    description: String? = nil, purl: String? = nil, hashes: [Hash]? = nil, licenses: [LicenseChoice]? = nil,
+    type: ComponentType, bomRef: String? = nil, name: String, version: String? = nil,
+    group: String? = nil,
+    description: String? = nil, purl: String? = nil, hashes: [Hash]? = nil,
+    licenses: [LicenseChoice]? = nil,
     properties: [Property]? = nil, evidence: Evidence? = nil
   ) {
     self.type = type
@@ -224,16 +226,24 @@ public struct BOM: Codable, Sendable, Hashable {
   /// Structural problems only (not a full JSON-schema validation); empty means none found.
   public func validate() -> [String] {
     var problems: [String] = []
-    if bomFormat != Self.format { problems.append("bomFormat must be \(Self.format), got \"\(bomFormat)\"") }
-    if specVersion != Self.specification { problems.append("specVersion must be \(Self.specification), got \"\(specVersion)\"") }
+    if bomFormat != Self.format {
+      problems.append("bomFormat must be \(Self.format), got \"\(bomFormat)\"")
+    }
+    if specVersion != Self.specification {
+      problems.append("specVersion must be \(Self.specification), got \"\(specVersion)\"")
+    }
     if !Self.isValidSerialNumber(serialNumber) {
       problems.append("serialNumber must be urn:uuid:<lowercase UUID>, got \"\(serialNumber)\"")
     }
     if version < 1 { problems.append("version must be >= 1, got \(version)") }
 
-    var all: [(String, Component)] = (components ?? []).enumerated().map { ("components[\($0.offset)]", $0.element) }
+    var all: [(String, Component)] = (components ?? []).enumerated().map {
+      ("components[\($0.offset)]", $0.element)
+    }
     if let c = metadata?.component { all.append(("metadata.component", c)) }
-    for (i, c) in (metadata?.tools?.components ?? []).enumerated() { all.append(("metadata.tools.components[\(i)]", c)) }
+    for (i, c) in (metadata?.tools?.components ?? []).enumerated() {
+      all.append(("metadata.tools.components[\(i)]", c))
+    }
 
     var refs = Set<String>()
     for (at, c) in all {
@@ -246,25 +256,36 @@ public struct BOM: Codable, Sendable, Hashable {
         }
       }
       for (h, hash) in (c.hashes ?? []).enumerated() {
-        let isHex = hash.content.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) || ($0 >= 0x41 && $0 <= 0x46) }
+        let isHex = hash.content.utf8.allSatisfy {
+          ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) || ($0 >= 0x41 && $0 <= 0x46)
+        }
         if hash.content.count != hash.alg.hexLength || !isHex {
-          problems.append("\(at).hashes[\(h)]: \(hash.alg.rawValue) content must be \(hash.alg.hexLength) hex characters")
+          problems.append(
+            "\(at).hashes[\(h)]: \(hash.alg.rawValue) content must be \(hash.alg.hexLength) hex characters"
+          )
         }
       }
-      for (l, choice) in (c.licenses ?? []).enumerated() where (choice.license.id == nil) == (choice.license.name == nil) {
-        problems.append("\(at).licenses[\(l)]: exactly one of license.id or license.name is required")
+      for (l, choice) in (c.licenses ?? []).enumerated()
+      where (choice.license.id == nil) == (choice.license.name == nil) {
+        problems.append(
+          "\(at).licenses[\(l)]: exactly one of license.id or license.name is required")
       }
       for (n, identity) in (c.evidence?.identity ?? []).enumerated() {
         if let v = identity.confidence, !(0...1).contains(v) {
           problems.append("\(at).evidence.identity[\(n)]: confidence \(v) is outside 0...1")
         }
-        for (m, method) in (identity.methods ?? []).enumerated() where !(0...1).contains(method.confidence) {
-          problems.append("\(at).evidence.identity[\(n)].methods[\(m)]: confidence \(method.confidence) is outside 0...1")
+        for (m, method) in (identity.methods ?? []).enumerated()
+        where !(0...1).contains(method.confidence) {
+          problems.append(
+            "\(at).evidence.identity[\(n)].methods[\(m)]: confidence \(method.confidence) is outside 0...1"
+          )
         }
       }
     }
     for (d, dep) in (dependencies ?? []).enumerated() {
-      if !refs.contains(dep.ref) { problems.append("dependencies[\(d)]: ref \"\(dep.ref)\" does not match any bom-ref") }
+      if !refs.contains(dep.ref) {
+        problems.append("dependencies[\(d)]: ref \"\(dep.ref)\" does not match any bom-ref")
+      }
       for target in dep.dependsOn ?? [] where !refs.contains(target) {
         problems.append("dependencies[\(d)]: dependsOn \"\(target)\" does not match any bom-ref")
       }

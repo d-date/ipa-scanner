@@ -6,15 +6,25 @@ import Testing
 private func sample() -> SARIFLog {
   let rule = ReportingDescriptor(
     id: "IPA001", name: "ATSDisabled", shortDescription: Message(text: "ATS disabled"),
-    help: Message(text: "Enable ATS", markdown: "**Enable** ATS"), defaultConfiguration: .init(level: .warning))
+    help: Message(text: "Enable ATS", markdown: "**Enable** ATS"),
+    defaultConfiguration: .init(level: .warning))
   let result = Result(
-    ruleId: "IPA001", ruleIndex: 0, level: .warning, kind: .fail, message: Message(text: "NSAllowsArbitraryLoads is true"),
-    locations: [Location(physicalLocation: PhysicalLocation(artifactLocation: .init(uri: "Payload/App.app/Info.plist"), region: .init(startLine: 3)))],
+    ruleId: "IPA001", ruleIndex: 0, level: .warning, kind: .fail,
+    message: Message(text: "NSAllowsArbitraryLoads is true"),
+    locations: [
+      Location(
+        physicalLocation: PhysicalLocation(
+          artifactLocation: .init(uri: "Payload/App.app/Info.plist"), region: .init(startLine: 3)))
+    ],
     partialFingerprints: ["primaryLocationLineHash": "abc"],
-    properties: ["score": 7.5, "tags": ["security", "ats"], "nested": ["ok": true, "n": nil], "count": 3])
+    properties: [
+      "score": 7.5, "tags": ["security", "ats"], "nested": ["ok": true, "n": nil], "count": 3,
+    ])
   return SARIFLog(runs: [
     Run(
-      tool: Tool(driver: ToolComponent(name: "ipa-scanner", semanticVersion: "0.1.0", rules: [rule])), results: [result],
+      tool: Tool(
+        driver: ToolComponent(name: "ipa-scanner", semanticVersion: "0.1.0", rules: [rule])),
+      results: [result],
       invocations: [Invocation(executionSuccessful: true, exitCode: 0)])
   ])
 }
@@ -46,7 +56,10 @@ private func sample() -> SARIFLog {
         results: [Result(ruleId: "X", message: Message(text: "m"))])
     ])
     let json = String(decoding: try log.jsonData(prettyPrinted: false), as: UTF8.self)
-    for key in ["ruleIndex", "level", "kind", "locations", "partialFingerprints", "properties", "invocations", "artifacts", "originalUriBaseIds", "markdown", "version\":null"] {
+    for key in [
+      "ruleIndex", "level", "kind", "locations", "partialFingerprints", "properties", "invocations",
+      "artifacts", "originalUriBaseIds", "markdown", "version\":null",
+    ] {
       #expect(!json.contains(key), "unexpected \(key)")
     }
     #expect(!json.contains("null"))
@@ -73,7 +86,9 @@ private func sample() -> SARIFLog {
     log = sample()
     log.version = "2.0.0"
     log.runs[0].results[0].message.text = ""
-    log.runs[0].results[0].locations = [Location(physicalLocation: .init(artifactLocation: .init(uri: "a b\\c")))]
+    log.runs[0].results[0].locations = [
+      Location(physicalLocation: .init(artifactLocation: .init(uri: "a b\\c")))
+    ]
     let problems = log.validate()
     #expect(problems.count == 3)
   }
@@ -90,6 +105,7 @@ private func sample() -> SARIFLog {
   /// Opt-in: writes a sample document so it can be checked against the official JSON schema.
   @Test func writesSampleWhenRequested() throws {
     guard let dir = ProcessInfo.processInfo.environment["SAMPLE_OUT_DIR"] else { return }
-    try sample().jsonData().write(to: URL(fileURLWithPath: dir).appendingPathComponent("sample.sarif"))
+    try sample().jsonData().write(
+      to: URL(fileURLWithPath: dir).appendingPathComponent("sample.sarif"))
   }
 }
