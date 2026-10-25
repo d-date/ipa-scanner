@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    container: swift:6.4-noble
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift format lint --strict --recursive --parallel Package.swift Sources Tests Packages
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ["6.3", "6.4"]
+    container: swift:${{ matrix.swift }}-noble
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .build
+            Packages/*/.build
+          key: swiftpm-${{ matrix.swift }}-${{ hashFiles('Package.resolved', '**/Package.swift') }}
+          restore-keys: swiftpm-${{ matrix.swift }}-
+      - name: Library packages
+        run: |
+          for pkg in Packages/*/; do
+            echo "::group::$pkg"
+            swift test --package-path "$pkg"
+            echo "::endgroup::"
+          done
+      - name: Scanner tests with coverage
+        run: swift test --enable-code-coverage
+      - name: Coverage summary
+        if: matrix.swift == '6.4'
+        run: |
+          profdata=$(find .build -name default.profdata | head -1)
+          binary=$(find .build -path '*debug*' -name 'ipa-scannerPackageTests.xctest' | head -1)
+          {
+            echo '```'
+            llvm-cov report "$binary" -instr-profile "$profdata" \
+              -ignore-filename-regex='(\.build|Tests)/' | tail -25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Generate sample reports
+        if: matrix.swift == '6.4'
+        env:
+          IPA_SCANNER_SAMPLE_OUT: ${{ runner.temp }}/sample-reports
+        run: swift test --filter Sample
+      - uses: actions/upload-artifact@v7
+        if: matrix.swift == '6.4'
+        with:
+          name: sample-reports
+          path: ${{ runner.temp }}/sample-reports
+          if-no-files-found: error
+          retention-days: 3
+
+  validate-reports:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - uses: actions/download-artifact@v8
+        with:
+          name: sample-reports
+          path: sample-reports
+      - run: scripts/validate-reports.sh sample-reports
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google/osv-scanner-action/osv-scanner-action@v2.7.0
+        with:
+          scan-args: |-
+            --lockfile=Package.resolved
