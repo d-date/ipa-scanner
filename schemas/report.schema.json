@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/d-date/ipa-scanner/schemas/report.schema.json",
+  "title": "ipa-scanner report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "tool", "environment", "source", "app", "summary", "findings", "checks", "mastg_coverage", "components", "limitations", "scope"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "scope": {"type": "string"},
+    "tool": {
+      "type": "object", "additionalProperties": false, "required": ["name", "version", "plugins"],
+      "properties": {
+        "name": {"type": "string"}, "version": {"type": "string"},
+        "plugins": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "environment": {
+      "type": "object", "additionalProperties": false, "required": ["os", "arch", "notes"],
+      "properties": {
+        "os": {"type": "string"}, "arch": {"type": "string"},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false, "required": ["file", "sha256", "size_bytes", "acquisition"],
+      "properties": {
+        "file": {"type": "string"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "acquisition": {
+          "type": "object", "additionalProperties": false, "required": ["method", "fairplay"],
+          "properties": {
+            "method": {"enum": ["local", "ipatool"]},
+            "ipatool_path": {"type": "string"},
+            "ipatool_version": {"type": "string"},
+            "app_id": {"type": "string"},
+            "bundle_id": {"type": "string"},
+            "attempts": {"type": "integer", "minimum": 1},
+            "downloaded_at": {"type": "string"},
+            "fairplay": {"enum": ["not_requested", "decrypted", "failed", "unsupported"]},
+            "fairplay_detail": {"type": "string"},
+            "encrypted_ipa_sha256": {"$ref": "#/$defs/sha256"}
+          }
+        }
+      }
+    },
+    "app": {
+      "type": "object", "additionalProperties": false, "required": ["path"],
+      "properties": {
+        "bundle_id": {"type": "string"}, "name": {"type": "string"}, "version": {"type": "string"},
+        "build": {"type": "string"}, "minimum_os": {"type": "string"}, "executable": {"type": "string"},
+        "path": {"type": "string"}
+      }
+    },
+    "summary": {
+      "type": "object", "additionalProperties": false, "required": ["by_severity", "by_status", "total", "checks_by_outcome"],
+      "properties": {
+        "by_severity": {
+          "type": "object", "additionalProperties": false,
+          "required": ["info", "low", "medium", "high", "critical"],
+          "properties": {
+            "info": {"$ref": "#/$defs/count"}, "low": {"$ref": "#/$defs/count"}, "medium": {"$ref": "#/$defs/count"},
+            "high": {"$ref": "#/$defs/count"}, "critical": {"$ref": "#/$defs/count"}
+          }
+        },
+        "by_status": {"type": "object", "propertyNames": {"$ref": "#/$defs/status"}, "additionalProperties": {"$ref": "#/$defs/count"}},
+        "total": {"$ref": "#/$defs/count"},
+        "checks_by_outcome": {"type": "object", "propertyNames": {"$ref": "#/$defs/outcome"}, "additionalProperties": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}},
+    "mastg_coverage": {"type": "array", "items": {"$ref": "#/$defs/coverage"}},
+    "components": {"type": "array", "items": {"$ref": "#/$defs/component"}},
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "baseline": {
+      "type": "object", "additionalProperties": false, "required": ["file", "new", "unchanged", "resolved"],
+      "properties": {
+        "file": {"type": "string"}, "new": {"$ref": "#/$defs/count"}, "unchanged": {"$ref": "#/$defs/count"},
+        "resolved": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0},
+    "severity": {"enum": ["info", "low", "medium", "high", "critical"]},
+    "confidence": {"enum": ["low", "medium", "high"]},
+    "status": {"enum": ["confirmed", "potential", "informational", "not_tested", "not_applicable"]},
+    "outcome": {"enum": ["completed", "partial", "not_tested", "not_applicable", "failed"]},
+    "stringArray": {"type": "array", "items": {"type": "string"}},
+    "finding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "title", "severity", "confidence", "status", "category", "masvs", "mastg", "evidence", "description", "impact", "remediation", "references", "plugin"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
+        "severity": {"$ref": "#/$defs/severity"},
+        "confidence": {"$ref": "#/$defs/confidence"},
+        "status": {"$ref": "#/$defs/status"},
+        "category": {"type": "string"},
+        "masvs": {"$ref": "#/$defs/stringArray"},
+        "mastg": {"$ref": "#/$defs/stringArray"},
+        "location": {"type": "string"},
+        "evidence": {"type": "object"},
+        "description": {"type": "string"},
+        "impact": {"type": "string"},
+        "remediation": {"type": "string"},
+        "references": {"$ref": "#/$defs/stringArray"},
+        "plugin": {"type": "string"},
+        "baseline_state": {"enum": ["new", "unchanged"]}
+      }
+    },
+    "check": {
+      "type": "object", "additionalProperties": false,
+      "required": ["plugin", "check", "method", "outcome", "masvs", "mastg"],
+      "properties": {
+        "plugin": {"type": "string"}, "check": {"type": "string"}, "method": {"type": "string"},
+        "outcome": {"$ref": "#/$defs/outcome"}, "reason": {"type": "string"},
+        "masvs": {"$ref": "#/$defs/stringArray"}, "mastg": {"$ref": "#/$defs/stringArray"}
+      }
+    },
+    "coverage": {
+      "type": "object", "additionalProperties": false, "required": ["test", "state", "checks", "finding_ids"],
+      "properties": {
+        "test": {
+          "type": "object", "additionalProperties": false, "required": ["id", "category", "title", "types"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^MASTG-TEST-[0-9]+$"},
+            "category": {"type": "string", "pattern": "^MASVS-[A-Z]+$"},
+            "title": {"type": "string"},
+            "types": {"$ref": "#/$defs/stringArray"}
+          }
+        },
+        "state": {"enum": ["tested", "partially_tested", "not_tested", "requires_dynamic_analysis", "not_implemented"]},
+        "checks": {"$ref": "#/$defs/stringArray"},
+        "finding_ids": {"$ref": "#/$defs/stringArray"}
+      }
+    },
+    "component": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "version_confidence", "path", "license_files", "evidence"],
+      "properties": {
+        "name": {"type": "string"}, "bundle_identifier": {"type": "string"}, "version": {"type": "string"},
+        "version_confidence": {"$ref": "#/$defs/confidence"}, "path": {"type": "string"},
+        "executable_sha256": {"$ref": "#/$defs/sha256"}, "team_identifier": {"type": "string"},
+        "license_files": {"$ref": "#/$defs/stringArray"}, "purl": {"type": "string"},
+        "evidence": {"$ref": "#/$defs/stringArray"}
+      }
+    }
+  }
+}
