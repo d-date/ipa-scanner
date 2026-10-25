@@ -29,12 +29,16 @@ jobs:
     container: swift:${{ matrix.swift }}-noble
     steps:
       - uses: actions/checkout@v7
+      # Hash before building: the cache post step re-evaluates the key, and globbing a
+      # populated .build fails.
+      - id: cache-key
+        run: echo "hash=${{ hashFiles('Package.resolved', 'Package.swift', 'Packages/*/Package.swift') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
           path: |
             .build
             Packages/*/.build
-          key: swiftpm-${{ matrix.swift }}-${{ hashFiles('Package.resolved', '**/Package.swift') }}
+          key: swiftpm-${{ matrix.swift }}-${{ steps.cache-key.outputs.hash }}
           restore-keys: swiftpm-${{ matrix.swift }}-
       - name: Library packages
         run: |
