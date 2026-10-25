@@ -54,6 +54,19 @@ Cryptographic verification of the code signature (CMS) and provisioning profile 
 * Common flags: `--format json`, `--non-interactive`. `download -i/--app-id`, `-b/--bundle-identifier`, `-o/--output`, `--purchase`.
   `auth info` prints the account e-mail — the scanner only checks the exit status and discards output.
 
-## 4. Status
+## 4. Status (2026-10-26)
 
-Tracked in README "Implementation status". Anything not covered by a test is listed as unverified.
+All five phases have a first implementation. Verified:
+
+* 95 scanner tests + 57 library-package tests pass on macOS (Swift 6.4.2) and Linux (`swift:6.3-noble`, `swift:6.4-noble`).
+* Generated `report.json`, `report.sarif` and `sbom.cdx.json` validate against `schemas/report.schema.json`, the SchemaStore SARIF 2.1.0 schema and the official CycloneDX 1.6 schema. A negative control (bogus severity) is rejected.
+* Real-binary check: an Xcode archive of a development-signed arm64 app (57 MB) was packaged as an IPA and scanned. PIE, rpaths, imports, `get-task-allow`, associated domains and cryptid were cross-checked against `otool`/`nm`/`codesign`. This found and fixed an `N_OPT` false positive in debug-symbol detection.
+
+Not verified:
+
+* No App Store (FairPlay-encrypted) IPA and no real `ipatool` download or decryption run. Acquisition is only tested against a fake ipatool script.
+* OSV is only tested with an injected transport; the live API has not been called.
+* The SDK purl table has not been checked against real SDK binaries.
+
+Follow-ups: CMS signature verification, dyld chained-fixups import parsing, statically linked SDK detection,
+faster secret scanning (the regex pass dominates the 9 s runtime), process-group kill for ipatool children.
