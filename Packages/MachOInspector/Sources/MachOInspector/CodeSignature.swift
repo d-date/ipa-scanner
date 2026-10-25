@@ -60,19 +60,29 @@ public struct CodeSignature: Sendable {
   public let hasCMSSignature: Bool
   public let cmsSignatureSize: Int
   public let hasRequirements: Bool
+  public static let maxBlobs: UInt64 = 64
 
   /// Everything in the SuperBlob is big-endian regardless of the Mach-O byte order.
   init(superBlob sb: Reader) throws {
     guard try sb.u32(0) == 0xfade_0cc0 else { throw MachOError.malformed("bad SuperBlob magic") }
     let length = UInt64(try sb.u32(4))
     let count = UInt64(try sb.u32(8))
-    guard length >= 12, length <= sb.size else { throw MachOError.malformed("bad SuperBlob length") }
-    guard count <= (length - 12) / 8 else { throw MachOError.malformed("SuperBlob count \(count) exceeds length") }
+    guard length >= 12, length <= sb.size else {
+      throw MachOError.malformed("bad SuperBlob length")
+    }
+    // Real signatures carry ~10 blobs; the cap bounds work on crafted SuperBlobs.
+    guard count <= Self.maxBlobs else {
+      throw MachOError.malformed("SuperBlob count \(count) exceeds \(Self.maxBlobs)")
+    }
+    guard count <= (length - 12) / 8 else {
+      throw MachOError.malformed("SuperBlob count \(count) exceeds length")
+    }
     let body = try sb.sub(0, length)
 
     var blobs: [BlobIndex] = []
     var dirs: [CodeDirectory] = []
-    var xml: Data?, der: Data?
+    var xml: Data?
+    var der: Data?
     var cms = 0
     var reqs = false
     for i in 0..<count {
@@ -80,10 +90,13 @@ public struct CodeSignature: Sendable {
       let off = UInt64(try body.u32(12 + i * 8 + 4))
       let magic = try body.u32(off)
       let len = UInt64(try body.u32(off + 4))
-      guard len >= 8, off + len <= body.size else { throw MachOError.malformed("blob \(i) out of range") }
+      guard len >= 8, off + len <= body.size else {
+        throw MachOError.malformed("blob \(i) out of range")
+      }
       blobs.append(BlobIndex(type: type, magic: magic, offset: UInt32(off)))
       switch (type, magic) {
-      case (0, 0xfade_0c02), (0x1000...0x1004, 0xfade_0c02):
+      case (0, 0xfade_0c02),
+        (0x1000...0x1004, 0xfade_0c02) where dirs.count < 6:
         dirs.append(try CodeDirectory(blob: try body.sub(off, len)))
       case (5, 0xfade_7171):
         if xml == nil { xml = try body.bytes(off + 8, len - 8) }

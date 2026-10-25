@@ -1,4 +1,5 @@
 import Foundation
+import MachOFixtures
 import Testing
 
 @testable import MachOInspector
@@ -21,14 +22,16 @@ private var signed: TestImage {
     #expect(s.segments.first?.name == "__TEXT")
     #expect(s.segments.first?.sections.first?.name == "__text")
     #expect(s.segments.first?.sections.first?.size == 0x20)
-    #expect(s.linkedLibraries.map(\.path) == [
-      "/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/UIKit.framework/UIKit",
-    ])
+    #expect(
+      s.linkedLibraries.map(\.path) == [
+        "/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/UIKit.framework/UIKit",
+      ])
     #expect(s.linkedLibraries.map(\.kind) == [.normal, .weak])
     #expect(s.linkedLibraries[0].currentVersion == "76.5.1")
     #expect(s.linkedLibraries[0].compatibilityVersion == "1.0.0")
     #expect(s.rpaths == ["@executable_path/Frameworks"])
-    #expect(s.minimumOS == BuildVersion(platform: 2, platformName: "ios", minOS: "15.0.0", sdk: "17.0.1"))
+    #expect(
+      s.minimumOS == BuildVersion(platform: 2, platformName: "ios", minOS: "15.0.0", sdk: "17.0.1"))
     #expect(s.uuid == "A0A1A2A3-A4A5-A6A7-A8A9-AAABACADAEAF")
     #expect(s.loadCommands.map(\.name).contains("LC_BUILD_VERSION"))
     #expect(s.parseWarnings.isEmpty)
@@ -36,7 +39,9 @@ private var signed: TestImage {
 
   @Test func archNames() throws {
     func arch(_ t: UInt32, _ s: UInt32) throws -> String {
-      var img = TestImage(); img.cpuType = t; img.cpuSubtype = s
+      var img = TestImage()
+      img.cpuType = t
+      img.cpuSubtype = s
       return try MachOFile(data: img.data()).slices[0].architecture
     }
     #expect(try arch(0x0100_000c, 0x8000_0002) == "arm64e")
@@ -48,12 +53,19 @@ private var signed: TestImage {
   }
 
   @Test func flagsAndBigEndian() throws {
-    var img = TestImage(); img.flags = 0x1_0000 | 0x2_0000 | 0x100_0000
+    var img = TestImage()
+    img.flags = 0x1_0000 | 0x2_0000 | 0x100_0000
     let s = try MachOFile(data: img.data()).slices[0]
     #expect(!s.isPIE && s.allowsStackExecution && s.hasNoHeapExecution)
 
     let beData = be { b in
-      b.u32(0xfeed_face); b.u32(12); b.u32(9); b.u32(6); b.u32(0); b.u32(0); b.u32(0x20_0000)
+      b.u32(0xfeed_face)
+      b.u32(12)
+      b.u32(9)
+      b.u32(6)
+      b.u32(0)
+      b.u32(0)
+      b.u32(0x20_0000)
     }
     let b = try MachOFile(data: beData).slices[0]
     #expect(!b.is64Bit && b.architecture == "armv7" && b.fileType == 6 && b.isPIE)
@@ -71,8 +83,11 @@ private var signed: TestImage {
 
 @Suite struct FatTests {
   @Test func fat32AndFat64() throws {
-    var arm64 = TestImage(); arm64.symbols = TestImage.sampleSymbols
-    var armv7 = TestImage(); armv7.cpuType = 12; armv7.cpuSubtype = 9
+    var arm64 = TestImage()
+    arm64.symbols = TestImage.sampleSymbols
+    var armv7 = TestImage()
+    armv7.cpuType = 12
+    armv7.cpuSubtype = 9
     for is64 in [false, true] {
       let data = fat([(0x0100_000c, 0, arm64.data()), (12, 9, armv7.data())], fat64: is64)
       let file = try MachOFile(data: data)
@@ -90,6 +105,12 @@ private var signed: TestImage {
     #expect(throws: MachOError.self) { try MachOFile(data: data) }
   }
 
+  @Test func overlappingFatSlicesThrow() {
+    var data = fat([(0x0100_000c, 0, TestImage().data()), (12, 9, TestImage().data())])
+    patch(&data, at: 8 + 20 + 8, u32: 0x4000, bigEndian: true)  // second slice offset = first
+    #expect(throws: MachOError.self) { try MachOFile(data: data) }
+  }
+
   @Test func fatArchCountCapped() {
     var data = fat([(0x0100_000c, 0, TestImage().data())])
     patch(&data, at: 4, u32: 65, bigEndian: true)
@@ -97,7 +118,8 @@ private var signed: TestImage {
   }
 
   @Test func offsetMathAndStartIndex() throws {
-    var enc = TestImage(); enc.cryptID = 1
+    var enc = TestImage()
+    enc.cryptID = 1
     let data = fat([(12, 9, TestImage().data()), (0x0100_000c, 0, enc.data())])
     // A Data slice has a non-zero startIndex; the parser must cope.
     let padded = (Data([9, 9, 9]) + data).dropFirst(3)
@@ -109,10 +131,12 @@ private var signed: TestImage {
 
 @Suite struct EncryptionTests {
   @Test func encryptedVsNot() throws {
-    var img = TestImage(); img.cryptID = 1
+    var img = TestImage()
+    img.cryptID = 1
     let enc = try MachOFile(data: img.data()).slices[0]
     #expect(enc.isEncrypted)
-    #expect(enc.encryptionInfo == [EncryptionInfo(cryptOffset: 0x1000, cryptSize: 0x2000, cryptID: 1)])
+    #expect(
+      enc.encryptionInfo == [EncryptionInfo(cryptOffset: 0x1000, cryptSize: 0x2000, cryptID: 1)])
     #expect(enc.encryptedFileRanges == [0x1000..<0x3000])
 
     img.cryptID = 0
@@ -133,8 +157,13 @@ private var signed: TestImage {
     #expect(s.symbols[3].isStab && !s.symbols[3].isUndefined)
     #expect(s.symbols[2].isExternal && !s.symbols[2].isUndefined)
 
-    var img = TestImage(); img.symbols = [("_x", 0x01)]
+    var img = TestImage()
+    img.symbols = [("_x", 0x01)]
     #expect(!(try MachOFile(data: img.data()).slices[0].hasDebugSymbols))
+    // ld's N_OPT marker is present in release binaries and is not debug info.
+    img.symbols = [("radr://5614542", 0x3c)]
+    let opt = try MachOFile(data: img.data()).slices[0]
+    #expect(opt.symbols[0].isStab && !opt.hasDebugSymbols && opt.debugStabs.isEmpty)
   }
 }
 
@@ -156,13 +185,16 @@ private var signed: TestImage {
   }
 
   @Test func emptyCMSBlobMeansUnsigned() throws {
-    var img = TestImage(); img.signature = sampleSignature(cms: Data())
+    var img = TestImage()
+    img.signature = sampleSignature(cms: Data())
     let sig = try #require(try MachOFile(data: img.data()).slices[0].codeSignature)
     #expect(!sig.hasCMSSignature && sig.cmsSignatureSize == 0)
   }
 
   @Test func hashTypeNames() throws {
-    #expect(try MachOFile(data: signed.data()).slices[0].codeSignature?.codeDirectories[0].hashTypeName == "sha256")
+    #expect(
+      try MachOFile(data: signed.data()).slices[0].codeSignature?.codeDirectories[0].hashTypeName
+        == "sha256")
   }
 }
 
@@ -181,14 +213,16 @@ private var signed: TestImage {
   }
 
   @Test func invalidMagic() {
-    #expect(throws: MachOError.invalidMagic(0x0403_0201)) { try MachOFile(data: Data([1, 2, 3, 4, 5, 6, 7, 8])) }
+    #expect(throws: MachOError.invalidMagic(0x0403_0201)) {
+      try MachOFile(data: Data([1, 2, 3, 4, 5, 6, 7, 8]))
+    }
   }
 
   @Test func hugeNcmds() {
     var d = valid
     patch(&d, at: 16, u32: 0xffff_ffff)
     #expect(throws: MachOError.tooManyLoadCommands(0xffff_ffff)) { try MachOFile(data: d) }
-    patch(&d, at: 16, u32: 9_000) // under the cap but far more than the data holds
+    patch(&d, at: 16, u32: 9_000)  // under the cap but far more than the data holds
     #expect(throws: MachOError.self) { try MachOFile(data: d) }
   }
 
@@ -213,7 +247,7 @@ private var signed: TestImage {
   @Test func symtabStringOffsetOutOfRange() throws {
     var d = valid
     let symtab = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 2 })
-    patch(&d, at: Int(symtab.offset) + 16, u32: 0xffff_ff00) // stroff
+    patch(&d, at: Int(symtab.offset) + 16, u32: 0xffff_ff00)  // stroff
     let s = try MachOFile(data: d).slices[0]
     #expect(!s.parseWarnings.isEmpty)
     #expect(s.symbols.isEmpty)
@@ -222,8 +256,8 @@ private var signed: TestImage {
   @Test func symbolNameIndexOutOfRangeAndHugeNsyms() throws {
     var d = valid
     let symtab = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 2 })
-    patch(&d, at: Int(symtab.offset) + 12, u32: 0xffff_ffff) // nsyms
-    patch(&d, at: Int(symtab.offset) + 20, u32: 4) // strsize shorter than names
+    patch(&d, at: Int(symtab.offset) + 12, u32: 0xffff_ffff)  // nsyms
+    patch(&d, at: Int(symtab.offset) + 20, u32: 4)  // strsize shorter than names
     let s = try MachOFile(data: d).slices[0]
     #expect(!s.parseWarnings.isEmpty)
     #expect(s.symbols.count < 0xffff_ffff)
@@ -239,6 +273,19 @@ private var signed: TestImage {
     #expect(!s.parseWarnings.isEmpty)
   }
 
+  @Test func duplicateSymtabIsIgnored() throws {
+    var d = valid
+    let cmds = try MachOFile(data: d).slices[0].loadCommands
+    let symtab = try #require(cmds.first { $0.cmd == 2 })
+    // LC_UUID has the same 24-byte size as LC_SYMTAB, so it can be overwritten with a copy.
+    let uuid = try #require(cmds.first { $0.cmd == 0x1b })
+    let copy = d.subdata(in: Int(symtab.offset)..<Int(symtab.offset) + 24)
+    d.replaceSubrange(Int(uuid.offset)..<Int(uuid.offset) + 24, with: copy)
+    let s = try MachOFile(data: d).slices[0]
+    #expect(s.parseWarnings.contains { $0.contains("duplicate") })
+    #expect(s.symbols.count == (try MachOFile(data: valid).slices[0].symbols.count))
+  }
+
   @Test func blobOffsetOutOfRange() throws {
     var d = valid
     let lc = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 0x1d })
@@ -251,7 +298,10 @@ private var signed: TestImage {
   @Test func garbage() {
     var x: UInt64 = 0x1234_5678
     var junk = Data()
-    for _ in 0..<4096 { x = x &* 6364136223846793005 &+ 1442695040888963407; junk.append(UInt8(x >> 56)) }
+    for _ in 0..<4096 {
+      x = x &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      junk.append(UInt8(x >> 56))
+    }
     #expect(throws: MachOError.self) { try MachOFile(data: junk) }
     #expect(throws: MachOError.self) { try MachOFile(data: Data([0xca, 0xfe, 0xba, 0xbe]) + junk) }
   }
@@ -259,7 +309,10 @@ private var signed: TestImage {
   @Test func mutationFuzzNeverCrashes() {
     let seeds = [valid, fat([(0x0100_000c, 0, valid), (12, 9, TestImage().data())])]
     var x: UInt64 = 42
-    func next() -> Int { x = x &* 6364136223846793005 &+ 1442695040888963407; return Int(x >> 33) }
+    func next() -> Int {
+      x = x &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Int(x >> 33)
+    }
     for seed in seeds {
       for _ in 0..<1500 {
         var d = seed

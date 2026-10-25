@@ -60,6 +60,8 @@ public struct Symbol: Sendable, Equatable {
 public struct MachOSlice: Sendable {
   public static let maxLoadCommands: UInt32 = 10_000
   public static let maxSymbols: UInt64 = 10_000_000
+  /// Total decoded symbol-name bytes per slice; bounds memory for overlapping, unterminated names.
+  public static let maxSymbolNameBytes = 256 << 20
 
   public let fileOffset: UInt64
   public let size: UInt64
@@ -111,7 +113,10 @@ public struct MachOSlice: Sendable {
     Set(symbols.lazy.filter { $0.isUndefined && $0.isExternal }.map(\.name))
   }
 
-  public var hasDebugSymbols: Bool { symbols.contains { $0.isStab } }
+  /// Stab entries that carry debug information. N_OPT (0x3c) is excluded: ld emits one
+  /// (`radr://5614542`) into virtually every binary, stripped or not.
+  public var debugStabs: [Symbol] { symbols.filter { $0.isStab && $0.type != 0x3c } }
+  public var hasDebugSymbols: Bool { symbols.contains { $0.isStab && $0.type != 0x3c } }
 
   /// `file` is the whole-file reader; `fileOffset`/`size` were already validated against it.
   init(file: Reader, fileOffset: UInt64, size: UInt64) throws {
@@ -149,6 +154,8 @@ public struct MachOSlice: Sendable {
     var uuidString: String?
     var signature: CodeSignature?
     var warnings: [String] = []
+    var sawSymtab = false
+    var sawSignature = false
 
     var off: UInt64 = 0
     for _ in 0..<ncmds {
@@ -190,12 +197,19 @@ public struct MachOSlice: Sendable {
           minVersion = BuildVersion(
             platform: p, platformName: Self.platformName(p),
             minOS: Self.version(try c.u32(8)), sdk: Self.version(try c.u32(12)))
-        case 0x2:
+        // Only the first LC_SYMTAB / LC_CODE_SIGNATURE is honoured (as dyld does); repeats would
+        // let a crafted binary multiply the parsing work.
+        case 0x2 where !sawSymtab:
+          sawSymtab = true
           syms = try Self.symbols(
             r, symoff: try c.u32(8), nsyms: try c.u32(12), stroff: try c.u32(16),
             strsize: try c.u32(20),
             is64: is64Bit, warnings: &warnings)
+        case 0x2,
+          0x1d where sawSignature:
+          warnings.append("\(name): duplicate command ignored")
         case 0x1d:
+          sawSignature = true
           let sb = try r.sub(UInt64(try c.u32(8)), UInt64(try c.u32(12)), bigEndian: true)
           signature = try CodeSignature(superBlob: sb)
         default: break
@@ -275,19 +289,35 @@ public struct MachOSlice: Sendable {
     if strLen < UInt64(strsize) { warnings.append("LC_SYMTAB: string table truncated") }
     let strings = try r.sub(stroff, strLen)
     var badIndex = false
+    var budgetExceeded = false
+    var nameBytes = 0
+    var names: [UInt64: String] = [:]
     var out: [Symbol] = []
     out.reserveCapacity(Int(count))
     for i in 0..<count {
       let e = symoff + i * entSize
       let strx = UInt64(try r.u32(e))
       var name = ""
-      if let s = strings.cString(strx) { name = s } else { badIndex = true }
+      if let cached = names[strx] {
+        name = cached
+      } else if nameBytes >= maxSymbolNameBytes {
+        budgetExceeded = true
+      } else if let s = strings.cString(strx) {
+        name = s
+        names[strx] = s
+        nameBytes += s.utf8.count
+      } else {
+        badIndex = true
+      }
       out.append(
         Symbol(
           name: name, type: try r.u8(e + 4), section: try r.u8(e + 5), desc: try r.u16(e + 6),
           value: is64 ? try r.u64(e + 8) : UInt64(try r.u32(e + 8))))
     }
     if badIndex { warnings.append("LC_SYMTAB: symbol name index outside string table") }
+    if budgetExceeded {
+      warnings.append("LC_SYMTAB: symbol names beyond \(maxSymbolNameBytes) bytes not decoded")
+    }
     return out
   }
 
