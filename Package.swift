@@ -38,6 +38,7 @@ let package = Package(
       dependencies: [
         "IPAScannerCore",
         .product(name: "ZipFixtures", package: "SafeUnzip"),
+        .product(name: "MachOFixtures", package: "MachOInspector"),
       ]
     ),
   ]
