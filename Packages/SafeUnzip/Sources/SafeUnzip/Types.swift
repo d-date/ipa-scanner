@@ -52,7 +52,9 @@ public struct ArchiveEntry: Sendable, Hashable {
   public let compressedSize: UInt64
   public let crc32: UInt32
 
-  public init(path: String, kind: Kind, uncompressedSize: UInt64, compressedSize: UInt64, crc32: UInt32) {
+  public init(
+    path: String, kind: Kind, uncompressedSize: UInt64, compressedSize: UInt64, crc32: UInt32
+  ) {
     self.path = path
     self.kind = kind
     self.uncompressedSize = uncompressedSize

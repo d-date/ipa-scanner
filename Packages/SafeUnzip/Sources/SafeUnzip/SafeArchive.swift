@@ -1,6 +1,10 @@
 import Foundation
 import ZIPFoundation
 
+#if canImport(Glibc)
+  import Glibc
+#endif
+
 private let ratioMinSize: UInt64 = 1 << 20
 
 public final class SafeArchive: @unchecked Sendable {
@@ -56,13 +60,16 @@ public final class SafeArchive: @unchecked Sendable {
       case .file, .directory:
         let kind: ArchiveEntry.Kind = zipEntry.type == .file ? .file : .directory
         entries.append(
-          ArchiveEntry(path: path, kind: kind, uncompressedSize: size, compressedSize: csize, crc32: zipEntry.checksum))
+          ArchiveEntry(
+            path: path, kind: kind, uncompressedSize: size, compressedSize: csize,
+            crc32: zipEntry.checksum))
         zipEntries[path] = zipEntry
       }
     }
     // ZIPFoundation's iterator stops silently on a malformed record; surface that as an error.
     if let declaredCount, declaredCount != count {
-      throw SafeUnzipError.openFailed("central directory declares \(declaredCount) entries but \(count) were readable")
+      throw SafeUnzipError.openFailed(
+        "central directory declares \(declaredCount) entries but \(count) were readable")
     }
     self.entries = entries
     self.skippedSymlinks = symlinks
@@ -79,7 +86,9 @@ public final class SafeArchive: @unchecked Sendable {
     guard meta.kind == .file else { throw SafeUnzipError.notAFile(path) }
     let userCap = min(maxBytes ?? .max, limits.maxEntryBytes)
     var out = Data()
-    try stream(zipEntry, path: path, declared: meta.uncompressedSize, userCap: userCap) { out.append($0) }
+    try stream(zipEntry, path: path, declared: meta.uncompressedSize, userCap: userCap) {
+      out.append($0)
+    }
     return out
   }
 
@@ -88,7 +97,8 @@ public final class SafeArchive: @unchecked Sendable {
     var isDir: ObjCBool = false
     let existed = fm.fileExists(atPath: directory.path, isDirectory: &isDir)
     if existed {
-      guard isDir.boolValue, (try? fm.contentsOfDirectory(atPath: directory.path))?.isEmpty == true else {
+      guard isDir.boolValue, (try? fm.contentsOfDirectory(atPath: directory.path))?.isEmpty == true
+      else {
         throw SafeUnzipError.destinationNotEmpty(directory.path)
       }
     }
@@ -99,7 +109,9 @@ public final class SafeArchive: @unchecked Sendable {
     } catch {
       // Do not leave partial output of a rejected archive behind.
       if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
-        for name in names { try? fm.removeItem(atPath: directory.appendingPathComponent(name).path) }
+        for name in names {
+          try? fm.removeItem(atPath: directory.appendingPathComponent(name).path)
+        }
       }
       if !existed { try? fm.removeItem(at: directory) }
       throw error
@@ -115,7 +127,9 @@ public final class SafeArchive: @unchecked Sendable {
     var written: UInt64 = 0
 
     for meta in entries {
-      guard lowered.insert(meta.path.lowercased()).inserted else {
+      // APFS/HFS+ ignore case and Unicode normalization, so compare in that folded form.
+      guard lowered.insert(meta.path.precomposedStringWithCanonicalMapping.lowercased()).inserted
+      else {
         throw SafeUnzipError.unsafePath(meta.path)
       }
       let target = try safeTarget(root: root, path: meta.path)
@@ -124,13 +138,17 @@ public final class SafeArchive: @unchecked Sendable {
         try mkdir(target)
       case .file:
         try mkdir((target as NSString).deletingLastPathComponent)
-        guard fm.createFile(atPath: target, contents: nil, attributes: [.posixPermissions: 0o600]),
-          let handle = FileHandle(forWritingAtPath: target)
-        else { throw SafeUnzipError.ioError("cannot create \(meta.path)") }
+        // O_EXCL|O_NOFOLLOW: never write through a symlink or into a file that appeared after validation.
+        let fd = open(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw SafeUnzipError.ioError("cannot create \(meta.path)") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         let budget = limits.maxTotalUncompressedBytes - written
         var n: UInt64 = 0
-        try stream(zipEntries[meta.path]!, path: meta.path, declared: meta.uncompressedSize, userCap: limits.maxEntryBytes) {
+        try stream(
+          zipEntries[meta.path]!, path: meta.path, declared: meta.uncompressedSize,
+          userCap: limits.maxEntryBytes
+        ) {
           chunk in
           n += UInt64(chunk.count)
           if n > budget { throw SafeUnzipError.totalSizeExceeded(written + n) }
@@ -155,7 +173,8 @@ public final class SafeArchive: @unchecked Sendable {
     var current = root
     for component in path.split(separator: "/") {
       current += "/" + component
-      let type = try? FileManager.default.attributesOfItem(atPath: current)[.type] as? FileAttributeType
+      let type =
+        try? FileManager.default.attributesOfItem(atPath: current)[.type] as? FileAttributeType
       if type == .typeSymbolicLink { throw SafeUnzipError.unsafePath(path) }
     }
     guard current.hasPrefix(root + "/") else { throw SafeUnzipError.unsafePath(path) }
@@ -164,7 +183,8 @@ public final class SafeArchive: @unchecked Sendable {
 
   /// Streams an entry and aborts as soon as the ACTUAL bytes exceed the declared size or `userCap`.
   private func stream(
-    _ zipEntry: Entry, path: String, declared: UInt64, userCap: UInt64, consumer: (Data) throws -> Void
+    _ zipEntry: Entry, path: String, declared: UInt64, userCap: UInt64,
+    consumer: (Data) throws -> Void
   ) throws {
     lock.lock()
     defer { lock.unlock() }
@@ -189,7 +209,9 @@ public final class SafeArchive: @unchecked Sendable {
 
   private static func normalize(_ raw: String, limits: ExtractionLimits) throws -> String {
     let fail = SafeUnzipError.unsafePath(raw)
-    if raw.isEmpty || raw.hasPrefix("/") || raw.contains("\\") || raw.utf8.count > limits.maxPathLength {
+    if raw.isEmpty || raw.hasPrefix("/") || raw.contains("\\")
+      || raw.utf8.count > limits.maxPathLength
+    {
       throw fail
     }
     if raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { throw fail }
@@ -199,7 +221,9 @@ public final class SafeArchive: @unchecked Sendable {
     parts.removeAll { $0 == "." }
     if parts.isEmpty || parts.count > limits.maxPathDepth { throw fail }
     let first = Array(parts[0].utf8)
-    if first.count >= 2, first[1] == 0x3A, (0x41...0x5A).contains(first[0]) || (0x61...0x7A).contains(first[0]) {
+    if first.count >= 2, first[1] == 0x3A,
+      (0x41...0x5A).contains(first[0]) || (0x61...0x7A).contains(first[0])
+    {
       throw fail  // Windows drive prefix
     }
     return parts.joined(separator: "/")
@@ -211,7 +235,9 @@ public final class SafeArchive: @unchecked Sendable {
     defer { try? h.close() }
     guard let end = try? h.seekToEnd(), end >= 22 else { return nil }
     let window = min(end, 22 + 65535)
-    guard (try? h.seek(toOffset: end - window)) != nil, let tail = try? h.read(upToCount: Int(window)) else {
+    guard (try? h.seek(toOffset: end - window)) != nil,
+      let tail = try? h.read(upToCount: Int(window))
+    else {
       return nil
     }
     let b = [UInt8](tail)

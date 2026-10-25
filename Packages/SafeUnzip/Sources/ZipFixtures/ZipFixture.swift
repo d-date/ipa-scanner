@@ -10,7 +10,10 @@ public enum ZipFixture {
     /// Written into the headers instead of the real size, to simulate a lying archive.
     public var declaredUncompressedSize: UInt32?
 
-    public init(path: String, data: Data = Data(), isSymlink: Bool = false, declaredUncompressedSize: UInt32? = nil) {
+    public init(
+      path: String, data: Data = Data(), isSymlink: Bool = false,
+      declaredUncompressedSize: UInt32? = nil
+    ) {
       self.path = path
       self.data = data
       self.isSymlink = isSymlink
@@ -45,35 +48,62 @@ public enum ZipFixture {
       let isDir = e.path.hasSuffix("/")
       let mode: UInt32 = e.isSymlink ? 0o120777 : (isDir ? 0o040755 : 0o100644)
 
-      out.le32(0x0403_4B50); out.le16(20); out.le16(0x0800); out.le16(0)
-      out.le16(0); out.le16(0x21)  // 1980-01-01
-      out.le32(crc); out.le32(size); out.le32(usize)
-      out.le16(UInt16(name.count)); out.le16(0)
-      out.append(name); out.append(e.data)
+      out.le32(0x0403_4B50)
+      out.le16(20)
+      out.le16(0x0800)
+      out.le16(0)
+      out.le16(0)
+      out.le16(0x21)  // 1980-01-01
+      out.le32(crc)
+      out.le32(size)
+      out.le32(usize)
+      out.le16(UInt16(name.count))
+      out.le16(0)
+      out.append(name)
+      out.append(e.data)
 
-      central.le32(0x0201_4B50); central.le16(3 << 8 | 20); central.le16(20); central.le16(0x0800); central.le16(0)
-      central.le16(0); central.le16(0x21)
-      central.le32(crc); central.le32(size); central.le32(usize)
-      central.le16(UInt16(name.count)); central.le16(0); central.le16(0)
-      central.le16(0); central.le16(0); central.le32(mode << 16); central.le32(offset)
+      central.le32(0x0201_4B50)
+      central.le16(3 << 8 | 20)
+      central.le16(20)
+      central.le16(0x0800)
+      central.le16(0)
+      central.le16(0)
+      central.le16(0x21)
+      central.le32(crc)
+      central.le32(size)
+      central.le32(usize)
+      central.le16(UInt16(name.count))
+      central.le16(0)
+      central.le16(0)
+      central.le16(0)
+      central.le16(0)
+      central.le32(mode << 16)
+      central.le32(offset)
       central.append(name)
     }
     let cdOffset = UInt32(out.count)
     out.append(central)
-    out.le32(0x0605_4B50); out.le16(0); out.le16(0)
-    out.le16(UInt16(entries.count)); out.le16(UInt16(entries.count))
-    out.le32(UInt32(central.count)); out.le32(cdOffset); out.le16(0)
+    out.le32(0x0605_4B50)
+    out.le16(0)
+    out.le16(0)
+    out.le16(UInt16(entries.count))
+    out.le16(UInt16(entries.count))
+    out.le32(UInt32(central.count))
+    out.le32(cdOffset)
+    out.le16(0)
     return out
   }
 
   /// Deflate-compressed archive written by ZIPFoundation (via a temp file).
   public static func deflatedZip(_ entries: [(path: String, data: Data)]) throws -> Data {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("zipfixture-\(UUID().uuidString).zip")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "zipfixture-\(UUID().uuidString).zip")
     defer { try? FileManager.default.removeItem(at: url) }
     let archive = try Archive(url: url, accessMode: .create)
     for e in entries {
       try archive.addEntry(
-        with: e.path, type: .file, uncompressedSize: Int64(e.data.count), compressionMethod: .deflate
+        with: e.path, type: .file, uncompressedSize: Int64(e.data.count),
+        compressionMethod: .deflate
       ) { position, size in
         e.data.subdata(in: Int(position)..<Int(position) + size)
       }
@@ -83,8 +113,12 @@ public enum ZipFixture {
 }
 
 extension Data {
-  fileprivate mutating func le16(_ v: UInt16) { append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8)]) }
+  fileprivate mutating func le16(_ v: UInt16) {
+    append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8)])
+  }
   fileprivate mutating func le32(_ v: UInt32) {
-    append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24)])
+    append(contentsOf: [
+      UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24),
+    ])
   }
 }
