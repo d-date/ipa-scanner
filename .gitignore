@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+*.ipa
+*.bin
+/reports/
+/scan-report/
+.DS_Store
