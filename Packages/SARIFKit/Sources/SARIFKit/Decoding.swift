@@ -7,6 +7,15 @@ public enum SARIFDecodingError: Error, Sendable, Hashable {
   /// The input has a member this package does not model and would drop on re-encoding.
   /// The associated value is a JSON path such as `$.runs[0].results[3].suppressions`.
   case unsupportedMember(String)
+  /// An object has two members with the same name (compared as exact Unicode scalars);
+  /// the associated value is the JSON path of the second one.
+  case duplicateMember(String)
+  /// An object has two members whose names are canonically equivalent but scalar-distinct.
+  case ambiguousMember(String)
+  /// An integer literal is outside the Int64 range, or a number is not finite.
+  case inexactNumber(String)
+  /// Arrays/objects are nested deeper than 256 levels.
+  case tooDeep
 }
 
 extension SARIFLog {
@@ -19,6 +28,14 @@ extension SARIFLog {
   /// input is missing from the re-encoded model. Plain `JSONDecoder().decode(SARIFLog.self, ...)` is a
   /// lossy subset decode and performs no such check. `null` members are ignored.
   ///
+  /// Regardless of `allowUnsupportedMembers`, the input first passes a strict JSON scan that throws
+  /// ``SARIFDecodingError/duplicateMember(_:)`` (same member name twice in one object, compared as
+  /// unescaped Unicode scalars), ``SARIFDecodingError/ambiguousMember(_:)`` (names that are canonically
+  /// equivalent but not scalar-identical), ``SARIFDecodingError/inexactNumber(_:)`` (an integer literal
+  /// beyond Int64, or a number that overflows Double) and ``SARIFDecodingError/tooDeep`` (more than 256
+  /// nesting levels). Malformed JSON throws `DecodingError.dataCorrupted`. The input must be UTF-8
+  /// without a BOM. `"runs": null` decodes to no runs and is re-encoded as `"runs": []`.
+  ///
   /// - Parameters:
   ///   - data: UTF-8 JSON.
   ///   - maxBytes: input size budget (default 64 MiB); larger input throws ``SARIFDecodingError/inputTooLarge(_:)``.
@@ -27,6 +44,19 @@ extension SARIFLog {
     _ data: Data, maxBytes: Int = 64 << 20, allowUnsupportedMembers: Bool = false
   ) throws -> SARIFLog {
     guard data.count <= maxBytes else { throw SARIFDecodingError.inputTooLarge(data.count) }
+    do {
+      try StrictJSON.validate(data)
+    } catch let failure as StrictJSONFailure {
+      switch failure {
+      case .syntax:
+        throw DecodingError.dataCorrupted(
+          .init(codingPath: [], debugDescription: "The input is not valid UTF-8 JSON."))
+      case .duplicateMember(let p): throw SARIFDecodingError.duplicateMember(p)
+      case .ambiguousMember(let p): throw SARIFDecodingError.ambiguousMember(p)
+      case .inexactNumber(let p): throw SARIFDecodingError.inexactNumber(p)
+      case .tooDeep: throw SARIFDecodingError.tooDeep
+      }
+    }
     let log = try JSONDecoder().decode(SARIFLog.self, from: data)
     if !allowUnsupportedMembers {
       let input = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])

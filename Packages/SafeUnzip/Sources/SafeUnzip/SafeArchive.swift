@@ -135,7 +135,8 @@ public final class SafeArchive: Sendable {
   /// `O_CREAT|O_EXCL`, mode `0600`), so no symlink planted during extraction can redirect writes
   /// outside the destination. Writing stops when the actual bytes exceed
   /// ``ExtractionLimits/maxTotalUncompressedBytes``. On failure exactly the items this call
-  /// created are removed, followed by the destination itself.
+  /// created are removed, followed by the destination itself. Rollback is best-effort (see the README): an item whose
+  /// (device, inode) identity changed meanwhile is left alone and named in the thrown error.
   public func extract(to directory: URL) throws {
     let destination = directory.path
     guard mkdir(destination, extractedDirectoryMode) == 0 else {
@@ -161,9 +162,14 @@ public final class SafeArchive: Sendable {
         }
       }
     } catch {
-      tree.rollback()
+      let replaced = tree.rollback()
       close(root)
       rmdir(destination)  // only succeeds while empty, i.e. when it holds nothing but our items
+      if !replaced.isEmpty {
+        throw SafeUnzipError.ioError(
+          "\(error); left in place because replaced during extraction: "
+            + replaced.reversed().joined(separator: ", "))
+      }
       throw error
     }
     close(root)
@@ -202,12 +208,32 @@ private func writeAll(_ fd: Int32, _ chunk: UnsafeRawBufferPointer, name: String
   }
 }
 
+/// Device and inode of a file system object created by an extraction.
+struct FileID: Hashable {
+  var dev: UInt64
+  var ino: UInt64
+
+  init(_ st: stat) {
+    dev = UInt64(truncatingIfNeeded: st.st_dev)
+    ino = UInt64(truncatingIfNeeded: st.st_ino)
+  }
+
+  init?(fd: Int32) {
+    var st = stat()
+    guard fstat(fd, &st) == 0 else { return nil }
+    self.init(st)
+  }
+}
+
 /// Directory tree under a destination root, manipulated only through directory descriptors.
-/// Remembers every item it created so a failure removes exactly those.
+/// Remembers every item it created, with its (device, inode) identity, so a failure removes
+/// exactly those and nothing another process swapped in under the same name.
 struct ExtractionTree {
   let root: Int32
-  private var created: [(components: [String], isDirectory: Bool)] = []
-  private var createdDirectories = Set<String>()
+  private var created: [(components: [String], isDirectory: Bool, id: FileID)] = []
+  /// Directories created so far by the raw UTF-8 bytes of their path: `String` equality is
+  /// canonical and would conflate byte-different spellings that the file system keeps apart.
+  private var createdDirectories: [[UInt8]: FileID] = [:]
 
   init(root: Int32) { self.root = root }
 
@@ -218,19 +244,25 @@ struct ExtractionTree {
   /// Creates (if needed) and opens each directory of `components`, handing the last to `body`.
   mutating func withDirectory<T>(_ components: [String], _ body: (Int32) throws -> T) throws -> T {
     var current = root
-    var key = ""
+    var key: [UInt8] = []
     defer { if current != root { close(current) } }
-    for component in components {
-      key += "/" + component
-      if !createdDirectories.contains(key) {
+    for (depth, component) in components.enumerated() {
+      key.append(UInt8(ascii: "/"))
+      key.append(contentsOf: component.utf8)
+      let isNew = createdDirectories[key] == nil
+      if isNew {
         guard mkdirat(current, component, extractedDirectoryMode) == 0 else {
-          throw Self.failure("cannot create directory \(key)")
+          throw Self.failure("cannot create directory \(String(decoding: key, as: UTF8.self))")
         }
-        created.append((Array(key.split(separator: "/").map(String.init)), true))
-        createdDirectories.insert(key)
       }
       let next = openat(current, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
-      guard next >= 0 else { throw Self.failure("cannot open directory \(key)") }
+      guard next >= 0 else {
+        throw Self.failure("cannot open directory \(String(decoding: key, as: UTF8.self))")
+      }
+      if isNew, let id = FileID(fd: next) {
+        created.append((Array(components[...depth]), true, id))
+        createdDirectories[key] = id
+      }
       if current != root { close(current) }
       current = next
     }
@@ -241,38 +273,65 @@ struct ExtractionTree {
   mutating func createFile(_ components: [String], _ body: (Int32) throws -> Void) throws {
     let parents = Array(components.dropLast())
     guard let name = components.last else { return }
-    let fd: Int32 = try withDirectory(parents) { parent in
+    let (fd, id): (Int32, FileID?) = try withDirectory(parents) { parent in
       let fd = openat(
         parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, extractedFileMode)
       guard fd >= 0 else {
         throw Self.failure("cannot create \(components.joined(separator: "/"))")
       }
-      return fd
+      return (fd, FileID(fd: fd))
     }
-    created.append((components, false))
     defer { close(fd) }
+    if let id { created.append((components, false, id)) }
     try body(fd)
   }
 
-  /// Removes everything created, newest first, ignoring errors (never follows symlinks).
-  mutating func rollback() {
+  /// Best-effort removal of everything created, newest first (never follows symlinks).
+  ///
+  /// Each item is unlinked only if `fstatat(AT_SYMLINK_NOFOLLOW)` still reports the identity
+  /// recorded at creation (a parent directory is checked the same way while walking down);
+  /// anything else was replaced concurrently, is left alone and is returned as a path.
+  /// A small window between that check and the `unlinkat` remains, so this is not a defence
+  /// against a concurrent writer of the same user.
+  mutating func rollback() -> [String] {
+    var replaced: [String] = []
     for item in created.reversed() {
       guard let name = item.components.last else { continue }
       var dir = root
       var ok = true
+      var key: [UInt8] = []
       for component in item.components.dropLast() {
+        key.append(UInt8(ascii: "/"))
+        key.append(contentsOf: component.utf8)
         let next = openat(dir, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
         if dir != root { close(dir) }
         guard next >= 0 else {
+          dir = root
           ok = false
           break
         }
         dir = next
+        if FileID(fd: next) != createdDirectories[key] {
+          ok = false
+          break
+        }
       }
-      if ok { unlinkat(dir, name, item.isDirectory ? AT_REMOVEDIR : 0) }
-      if ok, dir != root { close(dir) }
+      if ok {
+        var st = stat()
+        if fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 {
+          if FileID(st) == item.id {
+            unlinkat(dir, name, item.isDirectory ? AT_REMOVEDIR : 0)
+          } else {
+            replaced.append(item.components.joined(separator: "/"))
+          }
+        }  // already gone: nothing to remove
+      } else {
+        replaced.append(item.components.joined(separator: "/"))
+      }
+      if dir != root { close(dir) }
     }
     created.removeAll()
     createdDirectories.removeAll()
+    return replaced
   }
 }

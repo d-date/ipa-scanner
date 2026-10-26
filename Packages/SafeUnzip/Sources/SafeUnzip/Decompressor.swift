@@ -41,37 +41,44 @@ enum Decompressor {
         try emit(n)
       }
     } else {
-      var z = z_stream()
+      // zlib remembers the address passed to init and checks it on every call, so the stream
+      // needs one stable heap address for its whole life.
+      let z = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+      z.initialize(to: z_stream())
+      defer {
+        z.deinitialize(count: 1)
+        z.deallocate()
+      }
       guard
-        inflateInit2_(&z, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+        inflateInit2_(z, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
       else { throw SafeUnzipError.ioError("zlib initialisation failed") }
-      defer { inflateEnd(&z) }
+      defer { inflateEnd(z) }
       while true {
-        if z.avail_in == 0 && remaining > 0 {
+        if z.pointee.avail_in == 0 && remaining > 0 {
           let n = Int(min(remaining, UInt64(chunkSize)))
           try file.read(at: offset, into: input, count: n)
           offset += UInt64(n)
           remaining -= UInt64(n)
-          z.next_in = input
-          z.avail_in = UInt32(n)
+          z.pointee.next_in = input
+          z.pointee.avail_in = UInt32(n)
         }
-        let availableBefore = z.avail_in
-        z.next_out = output
-        z.avail_out = UInt32(chunkSize)
-        let status = inflate(&z, Z_NO_FLUSH)
+        let availableBefore = z.pointee.avail_in
+        z.pointee.next_out = output
+        z.pointee.avail_out = UInt32(chunkSize)
+        let status = inflate(z, Z_NO_FLUSH)
         guard status == Z_OK || status == Z_STREAM_END || status == Z_BUF_ERROR else {
           throw SafeUnzipError.malformed("corrupt deflate stream in \(path)")
         }
-        let have = chunkSize - Int(z.avail_out)
+        let have = chunkSize - Int(z.pointee.avail_out)
         if have > 0 { try emit(have) }
         if status == Z_STREAM_END {
-          guard z.avail_in == 0, remaining == 0 else {
+          guard z.pointee.avail_in == 0, remaining == 0 else {
             throw SafeUnzipError.malformed("data after the end of the deflate stream in \(path)")
           }
           break
         }
         // Every round must consume input or produce output; this bounds the loop.
-        if have == 0 && z.avail_in == availableBefore {
+        if have == 0 && z.pointee.avail_in == availableBefore {
           throw SafeUnzipError.malformed("unterminated or truncated deflate stream in \(path)")
         }
       }

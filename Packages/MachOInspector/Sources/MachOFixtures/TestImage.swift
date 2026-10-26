@@ -61,6 +61,8 @@ public let entitlementsXML = "<plist><dict><key>get-task-allow</key><true/></dic
 public struct TestImage {
   public static let payloadOffset = 0x800
 
+  /// Where tables start; raise it for images whose load commands exceed `payloadOffset`.
+  public var payloadStart = TestImage.payloadOffset
   public var cpuType: UInt32 = 0x0100_000c
   public var cpuSubtype: UInt32 = 0
   public var fileType: UInt32 = 2
@@ -127,7 +129,7 @@ public struct TestImage {
       strtab.d.append(Data(count: zeroNameSymbols))
     }
     let symbolCount = symbols.count + zeroNameSymbols
-    let symoff = Self.payloadOffset
+    let symoff = payloadStart
     let stroff = symoff + nlist.d.count
     let sigoff = stroff + strtab.d.count
 
@@ -263,8 +265,8 @@ public struct TestImage {
       b.u32(0)
     }
     out += body
-    precondition(out.count <= Self.payloadOffset)
-    out.append(Data(count: Self.payloadOffset - out.count))
+    precondition(out.count <= payloadStart)
+    out.append(Data(count: payloadStart - out.count))
     out += nlist.d + strtab.d
     if let signature { out += signature }
     for blob in blobs {

@@ -10,11 +10,7 @@ public struct MachOSlice: Sendable, Hashable {
   public static let maxLoadCommands: UInt32 = 10_000
   /// Maximum number of `nlist` entries decoded; the rest are dropped with a warning.
   public static let maxSymbols: UInt64 = 4_000_000
-  /// Total decoded symbol-name bytes per slice; bounds memory for overlapping, unterminated names.
-  public static let maxSymbolNameBytes = 256 << 20
-  /// Bound on the estimated symbol memory per slice (`count * MemoryLayout<Symbol>.stride` plus
-  /// decoded name bytes). Decoding stops with a warning once it is exceeded.
-  public static let maxSymbolMemory = 256 << 20
+  // The symbol-memory bound is shared by all slices: see ``MachOFile/maxSymbolMemory``.
   /// Maximum number of distinct non-empty names kept in the per-slice name cache.
   static let maxCachedNames = 1 << 20
 

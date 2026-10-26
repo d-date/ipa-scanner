@@ -47,7 +47,7 @@ private func stored(_ items: [(String, String)]) -> URL {
 
   @Test(arguments: [
     "../evil", "a/../../evil", "/etc/passwd", "C:\\x", "a\\b", "C:foo", "a//b", "a/./../b",
-    "x\u{01}y",
+    "x\u{01}y", "a\u{200C}b", "\u{FEFF}x", "d/\u{E0001}y", "a\u{AD}b", "a/\u{301}b", "a/b/\u{301}c",
   ])
   func rejectsUnsafePaths(_ path: String) {
     let url = stored([(path, "x")])
@@ -237,11 +237,40 @@ private func stored(_ items: [(String, String)]) -> URL {
     try tree.createFile(["a", "b", "mine"]) { _ in }
     try Data("theirs".utf8).write(to: dest.appendingPathComponent("foreign"))
     try Data("theirs".utf8).write(to: dest.appendingPathComponent("a/foreign"))
-    tree.rollback()
+    _ = tree.rollback()
     let fm = FileManager.default
     #expect(fm.fileExists(atPath: dest.appendingPathComponent("foreign").path))
     #expect(fm.fileExists(atPath: dest.appendingPathComponent("a/foreign").path))
     #expect(!fm.fileExists(atPath: dest.appendingPathComponent("a/b").path))
+  }
+
+  // Rollback must not delete an object another process swapped in under a created name.
+  @Test func rollbackLeavesReplacedFilesAndDirectories() throws {
+    let dest = tempURL("dest")
+    let fm = FileManager.default
+    try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+    let root = open(dest.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    defer { close(root) }
+    var tree = ExtractionTree(root: root)
+    try tree.createFile(["a", "f"]) { _ in }
+    try tree.createFile(["b", "c", "g"]) { _ in }
+    // Atomic renames keep the old inode alive until the swap, so the new identity differs.
+    try Data("theirs".utf8).write(to: dest.appendingPathComponent("f.new"))
+    #expect(
+      rename(dest.appendingPathComponent("f.new").path, dest.appendingPathComponent("a/f").path)
+        == 0)
+    try fm.createDirectory(
+      at: dest.appendingPathComponent("c.new"), withIntermediateDirectories: true)
+    try fm.createDirectory(
+      at: dest.appendingPathComponent("c.new/x"), withIntermediateDirectories: true)
+    try fm.removeItem(at: dest.appendingPathComponent("b/c/g"))
+    #expect(
+      rename(dest.appendingPathComponent("c.new").path, dest.appendingPathComponent("b/c").path)
+        == 0)
+    let left = tree.rollback()
+    #expect(Set(left) == ["a/f", "b/c", "b/c/g"])  // g lost its created parent
+    #expect(try Data(contentsOf: dest.appendingPathComponent("a/f")) == Data("theirs".utf8))
+    #expect(fm.fileExists(atPath: dest.appendingPathComponent("b/c/x").path))
   }
 
   // Finding 5: collisions are rejected when opening, so read and extract agree.
@@ -254,6 +283,7 @@ private func stored(_ items: [(String, String)]) -> URL {
       [("A.txt", "1"), ("a.txt", "2")],
       [("caf\u{E9}", "1"), ("cafe\u{301}", "2")],
       [("D/", ""), ("d/", "")],
+      [("\u{E9}/x", "1"), ("e\u{301}/y", "2")],
     ] as [[(String, String)]])
   func rejectsNamespaceCollisions(_ items: [(String, String)]) {
     #expect(throws: SafeUnzipError.self) { try SafeArchive(url: stored(items)) }

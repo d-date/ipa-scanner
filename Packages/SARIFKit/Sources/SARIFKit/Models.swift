@@ -96,8 +96,8 @@ public struct ReportingDescriptor: Codable, Sendable, Hashable {
   public var id: String
   /// Human-readable name.
   public var name: String?
-  /// One-sentence rule description.
-  public var shortDescription: Message
+  /// One-sentence rule description (optional in SARIF).
+  public var shortDescription: Message?
   /// Longer rule description.
   public var fullDescription: Message?
   /// Remediation guidance.
@@ -110,7 +110,8 @@ public struct ReportingDescriptor: Codable, Sendable, Hashable {
   public var properties: PropertyBag?
   /// Creates a value; optional members default to `nil` and are omitted from the JSON.
   public init(
-    id: String, name: String? = nil, shortDescription: Message, fullDescription: Message? = nil,
+    id: String, name: String? = nil, shortDescription: Message? = nil,
+    fullDescription: Message? = nil,
     help: Message? = nil, helpUri: String? = nil,
     defaultConfiguration: ReportingConfiguration? = nil,
     properties: PropertyBag? = nil
@@ -176,9 +177,9 @@ public struct Tool: Codable, Sendable, Hashable {
 
 /// A single finding (§3.27). Named `SARIFResult` to avoid shadowing `Swift.Result`; the JSON object is still a SARIF `result`.
 public struct SARIFResult: Codable, Sendable, Hashable {
-  /// Identifier of the rule that produced this result; should match a rule in `tool.driver.rules`.
-  public var ruleId: String
-  /// Index of the rule in `tool.driver.rules`.
+  /// Identifier of the rule that produced this result (optional in SARIF).
+  public var ruleId: String?
+  /// Index of the rule in `tool.driver.rules`; `-1` means unspecified.
   public var ruleIndex: Int?
   /// Severity.
   public var level: Level?
@@ -194,7 +195,8 @@ public struct SARIFResult: Codable, Sendable, Hashable {
   public var properties: PropertyBag?
   /// Creates a value; optional members default to `nil` and are omitted from the JSON.
   public init(
-    ruleId: String, ruleIndex: Int? = nil, level: Level? = nil, kind: Kind? = nil, message: Message,
+    ruleId: String? = nil, ruleIndex: Int? = nil, level: Level? = nil, kind: Kind? = nil,
+    message: Message,
     locations: [Location]? = nil, partialFingerprints: [String: String]? = nil,
     properties: PropertyBag? = nil
   ) {
@@ -313,7 +315,7 @@ public struct SARIFLog: Codable, Sendable, Hashable {
   public var version: String
   /// JSON schema URI (serialized as `$schema`).
   public var schema: String
-  /// The runs contained in this log.
+  /// The runs contained in this log. A JSON `"runs": null` decodes to `[]` and is re-encoded as `[]`.
   public var runs: [Run]
 
   enum CodingKeys: String, CodingKey {
@@ -336,7 +338,7 @@ public struct SARIFLog: Codable, Sendable, Hashable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     version = try c.decode(String.self, forKey: .version)
     schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? Self.schemaURI
-    runs = try c.decode([Run].self, forKey: .runs)
+    runs = try c.decodeNil(forKey: .runs) ? [] : try c.decode([Run].self, forKey: .runs)
   }
 
   /// Encodes the log as JSON with sorted keys and unescaped slashes; `nil` optionals are omitted.
@@ -347,8 +349,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
     return try encoder.encode(self)
   }
 
-  /// Cheap structural checks: version, rule ids/indexes, non-empty messages and descriptions,
-  /// URI syntax of every modelled URI field (illegal characters, malformed percent-escapes),
+  /// Cheap structural checks: version, rule ids/indexes (`ruleIndex` -1 means unspecified; a
+  /// `ruleId` without matching rule metadata is accepted), non-empty messages and descriptions,
+  /// RFC 3986 syntax of every modelled URI-reference field and of `$schema` (absolute URI),
   /// region bounds (lines/columns >= 1, end not before start) and `artifact.length >= -1`.
   /// This is NOT a full JSON-schema validation; use a schema validator for that.
   /// - Returns: human-readable problems; empty when none were found.
@@ -356,6 +359,9 @@ public struct SARIFLog: Codable, Sendable, Hashable {
     var problems: [String] = []
     if version != Self.sarifVersion {
       problems.append("version must be \(Self.sarifVersion), got \"\(version)\"")
+    }
+    if !Self.isValidURI(schema, requireScheme: true) {
+      problems.append("$schema: must be an absolute URI, got \"\(schema)\"")
     }
     func checkURI(_ uri: String?, _ at: String) {
       if let uri, !Self.isValidURIReference(uri) {
@@ -396,15 +402,13 @@ public struct SARIFLog: Codable, Sendable, Hashable {
       }
       for (i, result) in run.results.enumerated() {
         let at = "runs[\(r)].results[\(i)]"
-        if !seen.contains(result.ruleId) {
-          problems.append("\(at): ruleId \"\(result.ruleId)\" is not defined in tool.driver.rules")
-        }
-        if let idx = result.ruleIndex {
-          if !rules.indices.contains(idx) {
+        // -1 means "unspecified"; rule metadata may be absent, so an unknown ruleId alone is fine.
+        if let idx = result.ruleIndex, idx != -1 {
+          if idx < -1 || !rules.indices.contains(idx) {
             problems.append("\(at): ruleIndex \(idx) is out of range")
-          } else if rules[idx].id != result.ruleId {
+          } else if let id = result.ruleId, rules[idx].id != id {
             problems.append(
-              "\(at): ruleIndex \(idx) refers to \"\(rules[idx].id)\", not \"\(result.ruleId)\"")
+              "\(at): ruleIndex \(idx) refers to \"\(rules[idx].id)\", not \"\(id)\"")
           }
         }
         if result.message.text.isEmpty { problems.append("\(at): message.text must not be empty") }
@@ -440,17 +444,95 @@ public struct SARIFLog: Codable, Sendable, Hashable {
     return p
   }
 
-  // Foundation's URL(string:) percent-encodes bad input instead of failing, so check characters directly.
   private static func isValidURIReference(_ uri: String) -> Bool {
+    isValidURI(uri, requireScheme: false)
+  }
+
+  /// RFC 3986 URI (`requireScheme`) or URI-reference syntax; ASCII only, non-ASCII must be
+  /// percent-encoded. Empty strings are rejected. Foundation's URL(string:) percent-encodes bad
+  /// input instead of failing, so the grammar is checked directly.
+  private static func isValidURI(_ uri: String, requireScheme: Bool) -> Bool {
     let u = Array(uri.utf8)
     if u.isEmpty { return false }
-    for (i, b) in u.enumerated() {
-      if b <= 0x20 || b == 0x7F || "\\<>\"{}|^`".utf8.contains(b) { return false }
-      if b == 0x25 {
-        guard i + 2 < u.count, u[i + 1].isHexDigit, u[i + 2].isHexDigit else { return false }
-      }
+    func isAlpha(_ b: UInt8) -> Bool { (b | 0x20) >= 0x61 && (b | 0x20) <= 0x7A }
+    func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+    func isUnreserved(_ b: UInt8) -> Bool {
+      isAlpha(b) || isDigit(b) || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
     }
-    return !uri.unicodeScalars.contains { $0.value > 0x7F && $0.properties.isWhitespace }
+    func isSubDelim(_ b: UInt8) -> Bool { "!$&'()*+,;=".utf8.contains(b) }
+    for (i, b) in u.enumerated() where b == 0x25 {
+      guard i + 2 < u.count, u[i + 1].isHexDigit, u[i + 2].isHexDigit else { return false }
+    }
+    // Characters allowed in a run, '%' having been validated above.
+    func run(_ s: ArraySlice<UInt8>, extra: String) -> Bool {
+      s.allSatisfy { isUnreserved($0) || isSubDelim($0) || $0 == 0x25 || extra.utf8.contains($0) }
+    }
+    var rest = u[...]
+    if let h = rest.firstIndex(of: 0x23) {
+      guard run(rest[(h + 1)...], extra: ":@/?") else { return false }
+      rest = rest[..<h]
+    }
+    if let q = rest.firstIndex(of: 0x3F) {
+      guard run(rest[(q + 1)...], extra: ":@/?") else { return false }
+      rest = rest[..<q]
+    }
+    var hasScheme = false
+    if let stop = rest.firstIndex(where: { $0 == 0x3A || $0 == 0x2F }), rest[stop] == 0x3A {
+      let scheme = rest[..<stop]
+      guard let f = scheme.first, isAlpha(f),
+        scheme.allSatisfy({ isAlpha($0) || isDigit($0) || $0 == 0x2B || $0 == 0x2D || $0 == 0x2E })
+      else { return false }
+      hasScheme = true
+      rest = rest[(stop + 1)...]
+    }
+    if requireScheme && !hasScheme { return false }
+    if rest.starts(with: [0x2F, 0x2F]) {
+      rest = rest.dropFirst(2)
+      let end = rest.firstIndex(of: 0x2F) ?? rest.endIndex
+      guard isValidAuthority(rest[..<end], run: run) else { return false }
+      return run(rest[end...], extra: ":@/")
+    }
+    guard run(rest, extra: ":@/") else { return false }
+    // path-noscheme: the first segment of a scheme-less relative path must not contain ":".
+    if !hasScheme, !rest.starts(with: [0x2F]),
+      rest.prefix(while: { $0 != 0x2F }).contains(0x3A)
+    {
+      return false
+    }
+    return true
+  }
+
+  private static func isValidAuthority(
+    _ a: ArraySlice<UInt8>, run: (ArraySlice<UInt8>, String) -> Bool
+  ) -> Bool {
+    var hostPort = a
+    if let at = a.firstIndex(of: 0x40) {
+      guard run(a[..<at], ":") else { return false }
+      hostPort = a[(at + 1)...]
+    }
+    var host = hostPort
+    var port = ArraySlice<UInt8>()
+    if hostPort.first == 0x5B {
+      guard let close = hostPort.firstIndex(of: 0x5D) else { return false }
+      let inner = hostPort[(hostPort.startIndex + 1)..<close]
+      guard !inner.isEmpty else { return false }
+      let isFuture = inner.first == 0x76 || inner.first == 0x56
+      let okInner =
+        isFuture
+        ? run(inner, ":") && inner.contains(0x2E)
+        : inner.allSatisfy { $0.isHexDigit || $0 == 0x3A || $0 == 0x2E }
+      guard okInner else { return false }
+      let after = hostPort[(close + 1)...]
+      if !after.isEmpty {
+        guard after.first == 0x3A else { return false }
+        port = after.dropFirst()
+      }
+      host = []
+    } else if let colon = hostPort.lastIndex(of: 0x3A) {
+      host = hostPort[..<colon]
+      port = hostPort[(colon + 1)...]
+    }
+    return run(host, "") && port.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
   }
 }
 

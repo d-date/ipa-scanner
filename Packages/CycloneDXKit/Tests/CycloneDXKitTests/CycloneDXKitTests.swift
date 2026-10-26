@@ -186,6 +186,135 @@ private func sample() -> BOM {
     #expect(p.count == BOM.maxDiagnostics + 1 && p.last?.contains("truncated") == true)
   }
 
+  // MARK: round 2
+
+  private func decodeError(_ json: String) -> CycloneDXDecodingError? {
+    do {
+      _ = try BOM.decode(Data(json.utf8))
+      return nil
+    } catch { return error as? CycloneDXDecodingError }
+  }
+
+  private func bomJSON(_ extra: String) -> String {
+    #"{"bomFormat":"CycloneDX","specVersion":"1.6",\#(extra)}"#
+  }
+
+  @Test func strictDecodeRejectsDuplicateMembers() {
+    let json = bomJSON(#""vulnerabilities":null,"vulnerabilities":[{"id":"CVE-1"}]"#)
+    #expect(decodeError(json) == .duplicateMember("$.vulnerabilities"))
+    #expect(decodeError(bomJSON(#""version":1,"\u0076ersion":2"#)) == .duplicateMember("$.version"))
+  }
+
+  @Test func strictDecodeRejectsCanonicallyEquivalentMembers() {
+    let json = bomJSON(
+      "\"components\":[{\"type\":\"file\",\"name\":\"a\",\"properties\":[]}],\"\u{E9}\":1,\"e\u{301}\":2"
+    )
+    #expect(decodeError(json) == .ambiguousMember("$.e\u{301}"))
+  }
+
+  @Test func strictDecodeRejectsInexactNumbersAndDeepNesting() {
+    #expect(decodeError(bomJSON(#""x":9223372036854775809"#)) == .inexactNumber("$.x"))
+    #expect(decodeError(bomJSON(#""x":9223372036854775807"#)) == .unsupportedMember("$.x"))
+    let deep = String(repeating: "[", count: 300) + String(repeating: "]", count: 300)
+    #expect(decodeError(deep) == .tooDeep)
+    #expect(throws: DecodingError.self) {
+      try BOM.decode(Data(#"{"bomFormat":"CycloneDX",}"#.utf8))
+    }
+  }
+
+  @Test func strictDecodeRejectsConfidenceOutsideUnitInterval() {
+    func evidence(_ c: String) -> String {
+      bomJSON(
+        #""components":[{"type":"library","name":"a","evidence":{"identity":[{"field":"purl","confidence":\#(c)}]}}]"#
+      )
+    }
+    let path = "$.components[0].evidence.identity[0].confidence"
+    for bad in ["1.00000000000000001", "1.5", "-0.1", "2e0", "-1e-5"] {
+      #expect(decodeError(evidence(bad)) == .inexactNumber(path), "\(bad)")
+    }
+    for good in ["0", "-0", "1", "1.0", "1.000", "0.5", "10e-1", "1e0", "5e-1", "0.1e1", "1e-400"] {
+      #expect(decodeError(evidence(good)) == nil, "\(good)")
+    }
+  }
+
+  @Test func decodesValidButSparseDocuments() throws {
+    let bom = try BOM.decode(
+      Data(bomJSON(#""metadata":{"tools":{},"properties":[{"name":"x"}]}"#).utf8))
+    #expect(bom.metadata?.tools?.components == nil)
+    #expect(bom.metadata?.properties == [Property(name: "x")])
+    let out = String(decoding: try bom.jsonData(prettyPrinted: false), as: UTF8.self)
+    #expect(out.contains(#""properties":[{"name":"x"}]"#) && out.contains(#""tools":{}"#))
+    #expect(bom.validate().isEmpty)
+  }
+
+  @Test func validateChecksRFC3339Timestamps() {
+    var bom = sample()
+    for ok in [
+      "2026-10-26T01:02:03Z", "2026-10-26t01:02:03z", "2026-10-26T01:02:03.456+09:00",
+      "2028-02-29T00:00:00-00:30", "2026-12-31T23:59:60Z",
+    ] {
+      bom.metadata?.timestamp = ok
+      #expect(bom.validate().isEmpty, "\(ok)")
+    }
+    for bad in [
+      "2026-10-26T01:02:03Zgarbage", "2026-02-30T01:02:03Z", "2026-02-29T01:02:03Z",
+      "2026-13-01T01:02:03Z", "2026-10-26 01:02:03Z", "2026-10-26T24:00:00Z",
+      "2026-10-26T01:02:03", "2026-10-26T01:02:03.Z", "2026-10-26T01:02:03+9:00",
+      "2026-10-26T01:02:03+24:00", "2026-10-26", "",
+    ] {
+      bom.metadata?.timestamp = bad
+      #expect(bom.validate().contains { $0.contains("metadata.timestamp") }, "\(bad)")
+    }
+  }
+
+  @Test func validateChecksPurlSyntax() {
+    func problems(_ purl: String) -> [String] {
+      var bom = sample()
+      bom.components?[0].purl = purl
+      return bom.validate()
+    }
+    for ok in [
+      "pkg:swift/Alamofire@5.9.0", "pkg:generic/x%20y", "pkg:npm/%40scope/name@1?a=b#sub/path",
+      "pkg:maven/org.apache/log4j@1.2", "PKG:generic/x",
+    ] {
+      #expect(problems(ok).isEmpty, "\(ok)")
+    }
+    for bad in [
+      "pkg:generic/x%ZZ", "pkg:generic/x%", "pkg:generic", "pkg:/x", "pkg:1x/y", "pkg:generic/",
+      "pkg:generic/@1", "https://x/y", "swift/Alamofire", "pkg:g y/z",
+    ] {
+      #expect(problems(bad).contains { $0.contains("purl") }, "\(bad)")
+    }
+  }
+
+  @Test func bomRefsCompareByExactScalars() {
+    var bom = sample()
+    bom.components?.append(Component(type: .library, bomRef: "\u{E9}", name: "composed"))
+    bom.components?.append(Component(type: .library, bomRef: "e\u{301}", name: "decomposed"))
+    #expect(!bom.validate().contains { $0.contains("duplicate bom-ref") })
+    bom.dependencies = [Dependency(ref: "app", dependsOn: ["\u{E9}"])]
+    #expect(bom.validate().isEmpty)
+    bom.dependencies = [Dependency(ref: "app", dependsOn: ["\u{E9}", "e\u{301}"])]
+    #expect(bom.validate().isEmpty)
+    bom.components?.removeLast()
+    bom.dependencies = [Dependency(ref: "app", dependsOn: ["e\u{301}"])]
+    #expect(bom.validate().contains { $0.contains("does not match any bom-ref") })
+    bom.dependencies = [Dependency(ref: "e\u{301}"), Dependency(ref: "\u{E9}")]
+    #expect(bom.validate().contains { $0.contains("dependencies[0]") })
+  }
+
+  @Test func spdxIdAllowsOnlyOneTerminalPlus() {
+    func bad(_ id: String) -> Bool {
+      var bom = sample()
+      bom.components?[0].licenses = [LicenseChoice(license: License(id: id))]
+      return bom.validate().contains { $0.contains("SPDX id syntax") }
+    }
+    for id in ["MIT++", "M+IT", "+", "MIT+ ", "+MIT"] { #expect(bad(id), "\(id)") }
+    for id in ["MIT", "Apache-2.0+", "GPL-2.0-only", "LicenseRef-x.y"] {
+      #expect(!bad(id), "\(id)")
+    }
+  }
+
   /// Opt-in: writes a sample document so it can be checked against the official JSON schema.
   @Test func writesSampleWhenRequested() throws {
     guard let dir = ProcessInfo.processInfo.environment["SAMPLE_OUT_DIR"] else { return }

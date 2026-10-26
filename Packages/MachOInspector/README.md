@@ -51,17 +51,22 @@ Input is treated as untrusted. Every read is bounds-checked against the
 containing slice or command, malformed input throws `MachOError` (or adds an
 entry to `parseWarnings` when the rest of the file is still usable), and
 loops and allocations are capped (10,000 load commands, 64 FAT architectures,
-4,000,000 symbols and a 256 MiB estimated symbol-memory bound per slice, bounded string reads). Nothing is ever executed.
+4,000,000 symbols per slice, one 256 MiB estimated symbol-memory bound shared by all slices of a file, bounded string reads). Nothing is ever executed.
 
 ## Limitations
 
 - Only the first `LC_SYMTAB` and the first `LC_CODE_SIGNATURE` are parsed (as dyld does);
   repeats produce a warning. At most 6 CodeDirectories are read.
-- Symbols: at most 4,000,000 `nlist` entries per slice, and decoding stops (with a warning) once
-  `count * MemoryLayout<Symbol>.stride + decoded name bytes` exceeds 256 MiB. Names are decoded up
-  to a 256 MiB budget; beyond that they are empty and a warning is added. Empty names are never
-  cached and the name cache holds at most 1,048,576 entries. `N_OPT` stabs are not counted as
-  debug info.
+- Symbols: at most 4,000,000 `nlist` entries per slice. One aggregate budget of 256 MiB
+  (`MachOFile.maxSymbolMemory`) covers symbol entries (with array growth slack), decoded name
+  bytes and name-cache storage across *all* slices of a file, and is checked before each
+  allocation; once it is used up decoding stops with a warning, so a FAT file cannot multiply it.
+  Empty names are never cached and the name cache holds at most 1,048,576 entries. `N_OPT` stabs
+  are not counted as debug info.
+- C strings (symbol names, dylib paths, rpaths, signing identifiers) need a NUL inside their
+  window and at most 4096 bytes. Otherwise nothing is truncated or guessed: the symbol name is
+  left empty (counted in one aggregated warning) or the dylib/rpath/identifier is skipped with a
+  parse warning. Fixed-width segment/section names are unaffected.
 - `importedSymbols` lists undefined external symbols with `n_value == 0`. `Symbol.isUndefined` is
   the raw `N_UNDF` test and also matches common symbols (`N_UNDF | N_EXT`, `n_value != 0`), which
   are exposed via `Symbol.isCommon` and are not imports.

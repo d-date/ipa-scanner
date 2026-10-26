@@ -112,25 +112,31 @@ public enum ZipFixture {
   /// Raw DEFLATE (no zlib header). With `finish: false` the stream ends at a sync-flush point
   /// without a final block, i.e. it is unterminated.
   public static func rawDeflate(_ data: Data, finish: Bool = true) -> Data {
-    var z = z_stream()
+    // zlib checks the init-time address on every call: keep the stream at one heap address.
+    let z = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+    z.initialize(to: z_stream())
+    defer {
+      z.deinitialize(count: 1)
+      z.deallocate()
+    }
     let ok = deflateInit2_(
-      &z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION,
+      z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION,
       Int32(MemoryLayout<z_stream>.size))
     precondition(ok == Z_OK, "deflateInit2 failed")
-    defer { deflateEnd(&z) }
+    defer { deflateEnd(z) }
     var input = [UInt8](data)
-    var out = [UInt8](repeating: 0, count: Int(deflateBound(&z, uLong(input.count))) + 64)
+    var out = [UInt8](repeating: 0, count: Int(deflateBound(z, uLong(input.count))) + 64)
     let outCount = out.count
     var produced = 0
     input.withUnsafeMutableBufferPointer { inBuf in
       out.withUnsafeMutableBufferPointer { outBuf in
-        z.next_in = inBuf.baseAddress
-        z.avail_in = uInt(inBuf.count)
-        z.next_out = outBuf.baseAddress
-        z.avail_out = uInt(outCount)
-        let status = deflate(&z, finish ? Z_FINISH : Z_SYNC_FLUSH)
+        z.pointee.next_in = inBuf.baseAddress
+        z.pointee.avail_in = uInt(inBuf.count)
+        z.pointee.next_out = outBuf.baseAddress
+        z.pointee.avail_out = uInt(outCount)
+        let status = deflate(z, finish ? Z_FINISH : Z_SYNC_FLUSH)
         precondition(status == Z_STREAM_END || (!finish && status == Z_OK), "deflate failed")
-        produced = outCount - Int(z.avail_out)
+        produced = outCount - Int(z.pointee.avail_out)
       }
     }
     return Data(out.prefix(produced))

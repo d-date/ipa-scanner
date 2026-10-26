@@ -52,11 +52,17 @@ Validated when the archive is opened (`SafeArchive.init`), so `read` and `extrac
   when no data descriptor is used). The data ranges of all entries must lie before the central
   directory and must not overlap, so compressed bytes cannot be counted for several entries.
 - Paths: `..` components, absolute paths, empty components, backslashes, Windows drive prefixes,
-  control characters, invalid UTF-8, over-long and over-deep paths, exact duplicates.
+  control characters, invalid UTF-8 (a leading BOM is kept, not stripped), over-long and over-deep
+  paths, exact duplicates, and any Unicode default-ignorable code point (soft hyphen, ZWNJ/ZWJ and
+  other zero-width or bidi controls, variation selectors, tag characters, U+FEFF, ...): HFS+/APFS
+  ignore some of them, so `ab` and `a<U+200C>b` could name one file. This also rejects legitimate
+  ZWNJ in, for example, Persian names.
 - Namespace: every path and every implicit parent directory is folded with
   `precomposedStringWithCanonicalMapping.lowercased()`; collisions (`A/x` + `a/y`) and
   file-versus-directory conflicts (`A` + `a/b`) are rejected on ALL platforms, not only on
-  case-insensitive file systems. Files, directories and implicit parents all count against
+  case-insensitive file systems. Spellings that fold to the same key must also be byte-identical
+  (`\u{E9}/x` + `e\u{301}/y` is rejected), since Swift `String` equality is canonical but the
+  file system on Linux is byte-exact. Files, directories and implicit parents all count against
   `maxEntries`.
 - Limits: entry count, per-entry and total declared size, compression ratio (entries above 1 MiB,
   computed from the validated, non-overlapping compressed ranges).
@@ -79,8 +85,13 @@ Enforced while reading or extracting, on the ACTUAL bytes:
   `O_DIRECTORY|O_NOFOLLOW`; every further operation is relative to directory descriptors
   (`mkdirat`, `openat` with `O_NOFOLLOW`, files with `O_CREAT|O_EXCL`, mode `0600`), so a parent
   replaced by a symlink during extraction cannot redirect writes.
-- On failure exactly the items this call created are removed (newest first, descriptor-relative
-  `unlinkat`), then the destination. Foreign files in the destination are left alone.
+- On failure the items this call created are removed (newest first, descriptor-relative
+  `unlinkat`), then the destination. The `(dev, ino)` of everything created is recorded with
+  `fstat`; before each `unlinkat` an `fstatat(..., AT_SYMLINK_NOFOLLOW)` must still report that
+  identity, otherwise the item is left in place and listed in the thrown error's description.
+  Foreign files in the destination are left alone. Rollback is best-effort under concurrent
+  modification by the same user (a small window remains between the check and the `unlinkat`);
+  the destination is created `0700`, so other users cannot interfere.
 - The destination's own ancestors are chosen by the caller and trusted.
 - The byte budget is checked on bytes actually written.
 

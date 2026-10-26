@@ -64,18 +64,33 @@ struct Reader: Sendable {
     return Data(data[start..<start + Int(len)])
   }
 
-  /// NUL-terminated string, bounded by the window and `maxLen`; nil if `off` is outside.
-  func cString(_ off: UInt64, maxLen: Int = 4096) -> String? {
+  /// Length of the NUL-terminated string at `off`, excluding the NUL. Nil if `off` is outside
+  /// the window, the NUL is not inside the window, or the string is longer than `maxLen`
+  /// (never a silent truncation or an unterminated string accepted as complete).
+  func cStringLength(_ off: UInt64, maxLen: Int = 4096) -> Int? {
     guard off < size else { return nil }
-    let n = Int(min(size - off, UInt64(maxLen)))
+    let n = Int(min(size - off, UInt64(maxLen) + 1))
     let start = data.startIndex + Int(base + off)
-    var end = start
-    while end < start + n && data[end] != 0 { end += 1 }
-    return String(decoding: data[start..<end], as: UTF8.self)
+    var i = 0
+    while i < n {
+      if data[start + i] == 0 { return i }
+      i += 1
+    }
+    return nil
+  }
+
+  /// NUL-terminated string; nil under the conditions of ``cStringLength(_:maxLen:)``.
+  func cString(_ off: UInt64, maxLen: Int = 4096) -> String? {
+    guard let n = cStringLength(off, maxLen: maxLen) else { return nil }
+    let start = data.startIndex + Int(base + off)
+    return String(decoding: data[start..<start + n], as: UTF8.self)
   }
 
   /// Fixed-width name field (e.g. 16-byte segment names).
   func fixedString(_ off: UInt64, _ len: UInt64) throws -> String {
-    try sub(off, len).cString(0, maxLen: Int(len)) ?? ""
+    let r = try sub(off, len)
+    let start = data.startIndex + Int(r.base)
+    let field = data[start..<start + Int(len)]
+    return String(decoding: field.prefix { $0 != 0 }, as: UTF8.self)
   }
 }

@@ -1,0 +1,64 @@
+import Foundation
+import MachOFixtures
+import Testing
+
+@testable import MachOInspector
+
+@Suite struct StringAndBudgetTests {
+  private let stride = MemoryLayout<Symbol>.stride
+
+  @Test func fatSlicesShareOneSymbolBudget() throws {
+    var img = TestImage()
+    img.zeroNameSymbols = 200
+    let one = img.data()
+    let file = fat([
+      (cpu: 0x0100_000c, sub: 0, data: one), (0x0100_000c, 0, one), (0x0100_000c, 0, one),
+    ])
+    var limits = SymbolLimits()
+    limits.maxSymbolMemory = 250 * stride
+    let parsed = try MachOFile(data: file, limits: limits)
+    let total = parsed.slices.reduce(0) { $0 + $1.symbols.count }
+    #expect(total <= 250 && total < 600)
+    #expect(parsed.slices[0].symbols.count == 200)
+    #expect(parsed.slices[2].symbols.isEmpty)
+    #expect(parsed.slices[2].parseWarnings.contains { $0.contains("shared by all slices") })
+  }
+
+  @Test func namesAreChargedBeforeDecoding() throws {
+    var img = TestImage()
+    img.symbols = (0..<20).map { ("_" + String(repeating: "A", count: 1000) + "\($0)", 0x01) }
+    var limits = SymbolLimits()
+    limits.maxSymbolMemory = 5_000 + 20 * stride
+    let s = try MachOFile(data: img.data(), limits: limits).slices[0]
+    #expect(s.symbols.count < 20)
+    #expect(s.symbols.reduce(0) { $0 + $1.name.utf8.count } <= 5_000)
+  }
+
+  @Test func unterminatedSymbolNameIsEmptyWithWarning() throws {
+    var img = TestImage()
+    img.symbols = [("_foo", 0x01)]
+    var d = img.data()
+    let symtab = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 2 })
+    patch(&d, at: Int(symtab.offset) + 20, u32: 5)  // strsize ends before the NUL
+    let s = try MachOFile(data: d).slices[0]
+    #expect(s.symbols.count == 1 && s.symbols[0].name.isEmpty)
+    #expect(s.parseWarnings.filter { $0.contains("LC_SYMTAB: 1 symbol names") }.count == 1)
+  }
+
+  @Test func overlongStringsAreRejectedNotTruncated() throws {
+    let long = String(repeating: "A", count: 5000)
+    var img = TestImage()
+    img.payloadStart = 0x4000
+    img.symbols = [(long, 0x01), ("_ok", 0x01)]
+    img.extraLibraries = ["/usr/lib/" + long]
+    img.rpaths = [long]
+    img.signature = sampleSignature(identifier: long)
+    let s = try MachOFile(data: img.data()).slices[0]
+    #expect(s.symbols.map(\.name) == ["", "_ok"])
+    #expect(s.linkedLibraries.count == 2 && s.rpaths.isEmpty)
+    #expect(s.parseWarnings.contains { $0.hasPrefix("LC_LOAD_DYLIB") })
+    #expect(s.parseWarnings.contains { $0.hasPrefix("LC_RPATH") })
+    #expect(s.parseWarnings.contains { $0.contains("CodeDirectory: identifier") })
+    #expect(s.codeSignature?.codeDirectories.first?.identifier == "")
+  }
+}

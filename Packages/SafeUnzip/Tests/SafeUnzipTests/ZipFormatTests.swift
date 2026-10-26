@@ -223,6 +223,14 @@ private func sampleData(_ count: Int) -> Data {
     expectThrows(isMalformed) { try SafeArchive(url: write(zip)) }
   }
 
+  @Test func zip64PathChecksTheOrdinaryDiskFields() {
+    var options = ZipFixture.Options()
+    options.zip64End = true
+    options.diskNumber = 1  // not a marker, and the ZIP64 record says 0
+    let zip = ZipFixture.zip([.init(path: "a", data: Data("x".utf8))], options: options)
+    expectThrows(isUnsupported) { try SafeArchive(url: write(zip)) }
+  }
+
   // MARK: Unsupported features
 
   @Test func rejectsEncryptedUnknownMethodAndMultiDisk() {

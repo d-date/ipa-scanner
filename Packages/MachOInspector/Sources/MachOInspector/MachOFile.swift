@@ -13,18 +13,31 @@ public struct MachOFile: Sendable, Hashable {
   /// Maximum FAT architecture count accepted; a larger or zero count throws ``MachOError/malformed(_:)``.
   public static let maxFatArchitectures: UInt32 = 64
 
+  /// Estimated symbol-table memory bound for the whole file, shared by all slices: symbol
+  /// entries (including array growth slack), decoded name bytes and name-cache storage.
+  /// Slices parsed after it is used up get fewer (possibly zero) symbols and a warning.
+  public static let maxSymbolMemory = 256 << 20
+
   /// Parses a thin Mach-O or FAT32/FAT64 file.
   ///
   /// FAT slices must lie inside the file and must not overlap each other, so no region is parsed
   /// more than once. Throws ``MachOError`` for unrecoverable problems; recoverable ones end up in
   /// each slice's ``MachOSlice/parseWarnings``.
   public init(data: Data) throws {
+    try self.init(data: data, limits: SymbolLimits())
+  }
+
+  init(data: Data, limits: SymbolLimits) throws {
+    let budget = SymbolBudget(limit: limits.maxSymbolMemory)
     let file = Reader(data: data, bigEndian: true)
     guard file.size >= 4 else { throw MachOError.truncated("file shorter than magic") }
     let magic = try file.u32(0)
     guard magic == MachOMagic.fat32 || magic == MachOMagic.fat64 else {
       isFat = false
-      slices = [try MachOSliceParser.parse(file: file, fileOffset: 0, size: file.size)]
+      slices = [
+        try MachOSliceParser.parse(
+          file: file, fileOffset: 0, size: file.size, limits: limits, budget: budget)
+      ]
       return
     }
     let is64 = magic == MachOMagic.fat64
@@ -47,7 +60,9 @@ public struct MachOFile: Sendable, Hashable {
         throw MachOError.malformed("fat slice \(i) overlaps another slice")
       }
       ranges.append(offset..<offset + size)
-      result.append(try MachOSliceParser.parse(file: file, fileOffset: offset, size: size))
+      result.append(
+        try MachOSliceParser.parse(
+          file: file, fileOffset: offset, size: size, limits: limits, budget: budget))
     }
     isFat = true
     slices = result

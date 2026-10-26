@@ -18,7 +18,8 @@ public struct CodeDirectory: Sendable, Hashable {
   public let hashType: UInt8
   public let hashSize: UInt8
   public let pageSizeLog2: UInt8
-  /// Empty if the identifier offset is outside the blob.
+  /// Empty (plus a parse warning) if the identifier is outside the blob, unterminated or longer
+  /// than 4096 bytes.
   public let identifier: String
   /// Present only for version 0x20200 and later, and when the offset is valid.
   public let teamIdentifier: String?
@@ -40,7 +41,7 @@ public struct CodeDirectory: Sendable, Hashable {
   }
 
   /// `blob` is a big-endian window covering exactly this CodeDirectory blob.
-  init(blob: Reader) throws {
+  init(blob: Reader, warnings: inout [String]) throws {
     version = try blob.u32(8)
     flags = try blob.u32(12)
     let identOffset = try blob.u32(20)
@@ -50,10 +51,20 @@ public struct CodeDirectory: Sendable, Hashable {
     hashSize = try blob.u8(36)
     hashType = try blob.u8(37)
     pageSizeLog2 = try blob.u8(39)
-    identifier = blob.cString(UInt64(identOffset)) ?? ""
+    if let id = blob.cString(UInt64(identOffset)) {
+      identifier = id
+    } else {
+      identifier = ""
+      warnings.append(
+        "CodeDirectory: identifier invalid, unterminated or longer than 4096 bytes, left empty")
+    }
     if version >= 0x20200 {
       let teamOffset = try blob.u32(48)
-      teamIdentifier = teamOffset == 0 ? nil : blob.cString(UInt64(teamOffset))
+      let team = teamOffset == 0 ? nil : blob.cString(UInt64(teamOffset))
+      if teamOffset != 0 && team == nil {
+        warnings.append("CodeDirectory: team identifier invalid or unterminated, ignored")
+      }
+      teamIdentifier = team
     } else {
       teamIdentifier = nil
     }
@@ -86,7 +97,7 @@ public struct CodeSignature: Sendable, Hashable {
   public let hasRequirements: Bool
 
   /// Everything in the SuperBlob is big-endian regardless of the Mach-O byte order.
-  init(superBlob sb: Reader) throws {
+  init(superBlob sb: Reader, warnings: inout [String]) throws {
     guard try sb.u32(0) == Magic.superBlob else {
       throw MachOError.malformed("bad SuperBlob magic")
     }
@@ -133,7 +144,7 @@ public struct CodeSignature: Sendable, Hashable {
       switch (type, magic) {
       case (_, Magic.codeDirectory)
       where Slot.isCodeDirectory(type) && dirs.count < Self.maxCodeDirectories:
-        dirs.append(try CodeDirectory(blob: try body.sub(off, len)))
+        dirs.append(try CodeDirectory(blob: try body.sub(off, len), warnings: &warnings))
       case (Slot.entitlements, Magic.entitlements):
         if xml == nil { xml = try body.bytes(off + 8, len - 8) }
       case (Slot.derEntitlements, Magic.derEntitlements):

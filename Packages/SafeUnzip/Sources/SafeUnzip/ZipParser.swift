@@ -72,7 +72,8 @@ enum ZipParser {
       func agrees<T: BinaryInteger>(_ value: T, _ marker: T, _ wide: UInt64) -> Bool {
         value == marker || UInt64(value) == wide
       }
-      guard agrees(entriesOnDisk, marker16, z.entriesOnDisk), agrees(total, marker16, z.total),
+      guard agrees(disk, marker16, UInt64(z.disk)), agrees(cdDisk, marker16, UInt64(z.cdDisk)),
+        agrees(entriesOnDisk, marker16, z.entriesOnDisk), agrees(total, marker16, z.total),
         agrees(cdSize, marker32, z.cdSize), agrees(cdOffset, marker32, z.cdOffset),
         z.disk == 0, z.cdDisk == 0, z.entriesOnDisk == z.total
       else {
@@ -187,7 +188,9 @@ enum ZipParser {
     var uncompressed = UInt64(h.u32(24))
     var localOffset = UInt64(h.u32(42))
 
-    guard let rawPath = String(data: Data(name), encoding: .utf8) else {
+    // Not `String(data:encoding:)`, which silently drops a leading BOM; require a byte round trip.
+    let rawPath = String(decoding: name, as: UTF8.self)
+    guard rawPath.utf8.elementsEqual(name) else {
       throw SafeUnzipError.malformed("entry name is not valid UTF-8")
     }
     // Bits 0 (encrypted), 6 (strong encryption) and 13 (masked headers).

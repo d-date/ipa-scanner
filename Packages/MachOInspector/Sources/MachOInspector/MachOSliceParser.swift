@@ -94,8 +94,23 @@ private enum Platform {
 /// Symbol-table resource bounds; tests shrink them to exercise the truncation paths cheaply.
 struct SymbolLimits {
   var maxSymbols = MachOSlice.maxSymbols
-  var maxSymbolMemory = MachOSlice.maxSymbolMemory
+  var maxSymbolMemory = MachOFile.maxSymbolMemory
   var maxCachedNames = MachOSlice.maxCachedNames
+}
+
+/// Aggregate symbol-memory budget shared by every slice of one ``MachOFile``.
+/// A charge that would exceed the limit is refused and changes nothing.
+final class SymbolBudget {
+  let limit: Int
+  private(set) var used = 0
+  init(limit: Int) { self.limit = limit }
+
+  func charge(_ bytes: Int) -> Bool {
+    guard bytes >= 0, bytes <= limit - used else { return false }
+    used += bytes
+    return true
+  }
+  var remaining: Int { limit - used }
 }
 
 /// Parses one thin Mach-O image. Every read is bounds-checked through ``Reader``.
@@ -119,10 +134,12 @@ struct MachOSliceParser {
   private let r: Reader
   private let is64: Bool
   private var limits = SymbolLimits()
+  private var budget = SymbolBudget(limit: MachOFile.maxSymbolMemory)
 
   /// `file` is the whole-file reader; `fileOffset`/`size` were already validated against it.
   static func parse(
-    file: Reader, fileOffset: UInt64, size: UInt64, limits: SymbolLimits = SymbolLimits()
+    file: Reader, fileOffset: UInt64, size: UInt64, limits: SymbolLimits = SymbolLimits(),
+    budget: SymbolBudget? = nil
   ) throws -> MachOSlice {
     let magic = try file.sub(fileOffset, size, bigEndian: false).u32(0)
     let is64: Bool
@@ -148,6 +165,7 @@ struct MachOSliceParser {
 
     var parser = MachOSliceParser(r: r, is64: is64)
     parser.limits = limits
+    parser.budget = budget ?? SymbolBudget(limit: limits.maxSymbolMemory)
     var out = Output()
     var loadCommands: [LoadCommand] = []
     var off: UInt64 = 0
@@ -190,7 +208,7 @@ struct MachOSliceParser {
     case LC.loadUpwardDylib: out.libraries.append(try dylib(c, .upward))
     case LC.rpath:
       guard let s = c.cString(UInt64(try c.u32(8))) else {
-        throw MachOError.malformed("rpath offset")
+        throw MachOError.malformed("rpath offset invalid, unterminated or longer than 4096 bytes")
       }
       out.rpaths.append(s)
     case LC.uuid:
@@ -233,7 +251,7 @@ struct MachOSliceParser {
     case LC.codeSignature where !out.sawSignature:
       out.sawSignature = true
       let sb = try r.sub(UInt64(try c.u32(8)), UInt64(try c.u32(12)), bigEndian: true)
-      out.signature = try CodeSignature(superBlob: sb)
+      out.signature = try CodeSignature(superBlob: sb, warnings: &out.warnings)
     case LC.symtab, LC.codeSignature:
       out.warnings.append("\(name): duplicate command ignored")
     default: break
@@ -267,7 +285,8 @@ struct MachOSliceParser {
 
   private func dylib(_ c: Reader, _ kind: LinkedLibrary.Kind) throws -> LinkedLibrary {
     guard let path = c.cString(UInt64(try c.u32(8))) else {
-      throw MachOError.malformed("dylib name offset")
+      throw MachOError.malformed(
+        "dylib name offset invalid, unterminated or longer than 4096 bytes")
     }
     return LinkedLibrary(
       path: path, kind: kind, currentVersion: Self.version(try c.u32(16)),
@@ -303,51 +322,62 @@ struct MachOSliceParser {
     let strLen = min(UInt64(strsize), r.size - stroff)
     if strLen < UInt64(strsize) { warnings.append("LC_SYMTAB: string table truncated") }
     let strings = try r.sub(stroff, strLen)
-    var badIndex = false
+    var badNames = 0
     var budgetExceeded = false
-    var memoryExceeded = false
-    var nameBytes = 0
     var names: [UInt64: String] = [:]
     var out: [Symbol] = []
-    out.reserveCapacity(Int(count))
+    // Let the array grow instead of trusting `nsyms`; pre-pay only a bounded, affordable chunk.
+    let prepaid = min(Int(min(count, 65_536)), budget.remaining / symbolStride)
+    if prepaid > 0 && budget.charge(prepaid * symbolStride) { out.reserveCapacity(prepaid) }
     for i in 0..<count {
-      if Int(i) * symbolStride + nameBytes > limits.maxSymbolMemory {
-        memoryExceeded = true
-        break
-      }
+      // Array growth can double the capacity, so entries past the pre-paid chunk cost 2x.
+      let entryCost = Int(i) < prepaid ? 0 : 2 * symbolStride
       let e = symoff + i * entSize
       let strx = UInt64(try r.u32(e))
       var name = ""
+      var nameCost = 0
+      var cacheIt = false
       if let cached = names[strx] {
         name = cached
-      } else if nameBytes >= MachOSlice.maxSymbolNameBytes {
+      } else if let n = strings.cStringLength(strx) {
+        // Decoded names are heap strings: count the bytes plus a header estimate.
+        nameCost = n == 0 ? 0 : n + 32
+        cacheIt = n > 0 && names.count < limits.maxCachedNames
+      } else {
+        badNames += 1
+      }
+      // Check the next allocation before committing to it.
+      guard budget.charge(entryCost + nameCost) else {
         budgetExceeded = true
-      } else if let s = strings.cString(strx) {
+        break
+      }
+      if nameCost > 0, let s = strings.cString(strx) {
         name = s
         // Empty names are free to re-decode; caching them would let distinct `strx` values
         // grow the cache without spending any name budget.
-        if !s.isEmpty && names.count < limits.maxCachedNames { names[strx] = s }
-        nameBytes += s.utf8.count
-      } else {
-        badIndex = true
+        if cacheIt && budget.charge(Self.cacheEntryCost) { names[strx] = s }
       }
       out.append(
         Symbol(
           name: name, type: try r.u8(e + 4), section: try r.u8(e + 5), desc: try r.u16(e + 6),
           value: is64 ? try r.u64(e + 8) : UInt64(try r.u32(e + 8))))
     }
-    if badIndex { warnings.append("LC_SYMTAB: symbol name index outside string table") }
-    if memoryExceeded {
+    if badNames > 0 {
       warnings.append(
-        "LC_SYMTAB: symbols truncated at \(out.count) (\(limits.maxSymbolMemory) byte memory bound)"
+        "LC_SYMTAB: \(badNames) symbol names outside the string table, unterminated or "
+          + "longer than 4096 bytes left empty"
       )
     }
     if budgetExceeded {
       warnings.append(
-        "LC_SYMTAB: symbol names beyond \(MachOSlice.maxSymbolNameBytes) bytes not decoded")
+        "LC_SYMTAB: symbols truncated at \(out.count) (\(limits.maxSymbolMemory) byte memory bound shared by all slices)"
+      )
     }
     return out
   }
+
+  /// Estimated storage of one name-cache entry (key, string value, hash-table overhead).
+  private static let cacheEntryCost = 64
 
   private static func version(_ v: UInt32) -> String { "\(v >> 16).\((v >> 8) & 0xff).\(v & 0xff)" }
 

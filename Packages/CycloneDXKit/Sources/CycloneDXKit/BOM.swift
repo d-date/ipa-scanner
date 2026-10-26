@@ -107,22 +107,22 @@ public struct Metadata: Codable, Sendable, Hashable {
 
 /// The 1.5+ object form of `metadata.tools` (`{"components": [...]}`).
 public struct Tools: Codable, Sendable, Hashable {
-  /// Tools expressed as components.
-  public var components: [Component]
+  /// Tools expressed as components (absent in `{}`).
+  public var components: [Component]?
 
   /// Creates a tools object.
-  public init(components: [Component]) { self.components = components }
+  public init(components: [Component]? = nil) { self.components = components }
 }
 
 /// A name/value pair (`property`).
 public struct Property: Codable, Sendable, Hashable {
   /// Property name.
   public var name: String
-  /// Property value.
-  public var value: String
+  /// Property value; absent in valid documents such as `{"name":"x"}`.
+  public var value: String?
 
   /// Creates a property.
-  public init(name: String, value: String) {
+  public init(name: String, value: String? = nil) {
     self.name = name
     self.value = value
   }

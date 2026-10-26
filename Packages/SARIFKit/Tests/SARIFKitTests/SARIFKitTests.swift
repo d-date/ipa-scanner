@@ -225,7 +225,7 @@ private func sample() -> SARIFLog {
 
   @Test func validateChecksEmptyDescriptions() {
     let p = logWith {
-      $0.runs[0].tool.driver.rules[0].shortDescription.text = ""
+      $0.runs[0].tool.driver.rules[0].shortDescription?.text = ""
       $0.runs[0].tool.driver.rules[0].help = Message(text: "")
       $0.runs[0].invocations = [
         Invocation(
@@ -234,6 +234,109 @@ private func sample() -> SARIFLog {
       ]
     }
     #expect(p.count == 3, "\(p)")
+  }
+
+  // MARK: round 2
+
+  private func decodeError(_ json: String) -> SARIFDecodingError? {
+    do {
+      _ = try SARIFLog.decode(Data(json.utf8))
+      return nil
+    } catch { return error as? SARIFDecodingError }
+  }
+
+  private func wrap(_ result: String) -> String {
+    #"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[\#(result)]}]}"#
+  }
+
+  @Test func strictDecodeRejectsDuplicateMembers() {
+    let dup = wrap(#"{"ruleId":"X","level":"error","level":"none","message":{"text":"m"}}"#)
+    #expect(decodeError(dup) == .duplicateMember("$.runs[0].results[0].level"))
+    // Escaped spelling of the same name is the same scalar sequence.
+    let escaped = wrap(#"{"level":"error","\u006cevel":"none","message":{"text":"m"}}"#)
+    #expect(decodeError(escaped) == .duplicateMember("$.runs[0].results[0].level"))
+  }
+
+  @Test func strictDecodeRejectsCanonicallyEquivalentMembers() {
+    let json = wrap(
+      "{\"message\":{\"text\":\"m\"},\"properties\":{\"\u{E9}\":1,\"e\u{301}\":2}}")
+    #expect(decodeError(json) == .ambiguousMember("$.runs[0].results[0].properties.e\u{301}"))
+  }
+
+  @Test func strictDecodeRejectsInexactNumbers() {
+    let big = wrap(#"{"message":{"text":"m"},"properties":{"n":9223372036854775809}}"#)
+    #expect(decodeError(big) == .inexactNumber("$.runs[0].results[0].properties.n"))
+    let max = wrap(#"{"message":{"text":"m"},"properties":{"n":9223372036854775807}}"#)
+    #expect(decodeError(max) == nil)
+    let inf = wrap(#"{"message":{"text":"m"},"properties":{"n":1e999}}"#)
+    #expect(decodeError(inf) == .inexactNumber("$.runs[0].results[0].properties.n"))
+  }
+
+  @Test func strictDecodeBoundsDepthAndRejectsBadJSON() {
+    let deep = String(repeating: "[", count: 300) + String(repeating: "]", count: 300)
+    #expect(decodeError(deep) == .tooDeep)
+    #expect(throws: DecodingError.self) { try SARIFLog.decode(Data(#"{"version":"2.1.0",}"#.utf8)) }
+    #expect(throws: DecodingError.self) {
+      try SARIFLog.decode(Data(#"{"version":"2.1.0","runs":[]} x"#.utf8))
+    }
+  }
+
+  @Test func decodesValidButSparseDocuments() throws {
+    let nullRuns = try SARIFLog.decode(Data(#"{"version":"2.1.0","runs":null}"#.utf8))
+    #expect(nullRuns.runs.isEmpty)
+    #expect(
+      String(decoding: try nullRuns.jsonData(prettyPrinted: false), as: UTF8.self).contains(
+        "\"runs\":[]"))
+    let rules = try SARIFLog.decode(
+      Data(
+        #"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[{"id":"X"}]}}}]}"#.utf8)
+    )
+    #expect(rules.runs[0].tool.driver.rules[0].shortDescription == nil)
+    let noRuleId = try SARIFLog.decode(Data(wrap(#"{"message":{"text":"m"}}"#).utf8))
+    #expect(noRuleId.runs[0].results[0].ruleId == nil)
+    #expect(noRuleId.validate().isEmpty)
+    let json = String(decoding: try noRuleId.jsonData(prettyPrinted: false), as: UTF8.self)
+    #expect(!json.contains("ruleId"))
+  }
+
+  @Test func ruleIndexSemantics() {
+    #expect(logWith { $0.runs[0].results[0].ruleIndex = -1 }.isEmpty)
+    #expect(
+      logWith { $0.runs[0].results[0].ruleIndex = -2 }.contains { $0.contains("out of range") })
+    // Unknown ruleId without an index is not an error; neither is a missing rule list.
+    #expect(
+      logWith {
+        $0.runs[0].results[0].ruleId = "NOPE"
+        $0.runs[0].results[0].ruleIndex = nil
+      }.isEmpty)
+    #expect(
+      logWith {
+        $0.runs[0].tool.driver.rules = []
+        $0.runs[0].results[0].ruleIndex = nil
+      }.isEmpty)
+    #expect(logWith { $0.runs[0].results[0].ruleId = nil }.isEmpty)
+  }
+
+  @Test func uriReferenceFollowsRFC3986() {
+    func ok(_ uri: String) -> Bool {
+      logWith { $0.runs[0].results[0].locations?[0].physicalLocation?.artifactLocation.uri = uri }
+        .isEmpty
+    }
+    for good in [
+      "a/b.txt", "./a:b", "/abs/path", "file:///tmp/x", "https://u@h.example:8080/p?q=1#f",
+      "http://[::1]:80/", "urn:isbn:0451450523", "//host/p", "a%20b", "?q", "#f", "ipa:///",
+    ] {
+      #expect(ok(good), "\(good)")
+    }
+    for bad in [
+      "1:x", ":x", "a:b c", "a:b/c d", "a b", "x%zz", "p/[x]", "http://h:80x/", "http://[zz]/",
+      "http://a@b@c/", "a#b#c", "caf\u{E9}", "", "a:b#%", "//h/p?q#[",
+    ] {
+      #expect(!ok(bad), "\(bad)")
+    }
+    #expect(!logWith { $0.schema = "not a uri" }.isEmpty)
+    #expect(!logWith { $0.schema = "/relative/schema.json" }.isEmpty)
+    #expect(logWith { $0.schema = "https://json.schemastore.org/sarif-2.1.0.json#" }.isEmpty)
   }
 
   /// Opt-in: writes a sample document so it can be checked against the official JSON schema.
