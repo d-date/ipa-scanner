@@ -163,6 +163,17 @@ private func sample() -> SARIFLog {
     #expect(log.validate().count == 20_000)
   }
 
+  @Test(.timeLimit(.minutes(1))) func ruleIDComparisonDoesNotRenormalizePerResult() {
+    let id = "e" + String(repeating: "\u{0315}", count: 400_000) + "\u{0300}"
+    let rule = ReportingDescriptor(id: id, shortDescription: Message(text: "s"))
+    let results = (0..<20_000).map { _ in
+      SARIFResult(ruleId: "\u{00E8}", ruleIndex: 0, level: .warning, message: Message(text: "m"))
+    }
+    let log = SARIFLog(
+      runs: [Run(tool: Tool(driver: ToolComponent(name: "t", rules: [rule])), results: results)])
+    #expect(log.validate().count == 20_000)
+  }
+
   @Test func diagnosticsClipCombiningMarkStrings() {
     let id = "r" + String(repeating: "\u{0301}", count: 100_000)
     let rule = ReportingDescriptor(id: id, shortDescription: Message(text: "s"))

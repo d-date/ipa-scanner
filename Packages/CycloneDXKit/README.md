@@ -54,3 +54,10 @@ Types follow the spec (`BOM`, `Component`, `Hash`, `License`, `Metadata`, `Evide
 ## License
 
 MIT
+
+## Complexity
+
+`BOM.decode` rejects input larger than `maxBytes` before parsing, and `validate()` runs in time
+linear in the encoded size of the BOM. A model built in memory that reuses one very long string
+in many places is not encoded-size bounded; validate such models only if you trust their source.
+

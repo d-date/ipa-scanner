@@ -406,7 +406,7 @@ public struct SARIFLog: Codable, Sendable, Hashable {
         if let idx = result.ruleIndex, idx != -1 {
           if idx < -1 || !rules.indices.contains(idx) {
             problems.append("\(at): ruleIndex \(idx) is out of range")
-          } else if let id = result.ruleId, rules[idx].id != id {
+          } else if let id = result.ruleId, !Self.sameID(rules[idx].id, id) {
             problems.append(
               "\(at): ruleIndex \(idx) refers to \"\(Self.clip(rules[idx].id))\", not \"\(Self.clip(id))\""
             )
@@ -423,6 +423,13 @@ public struct SARIFLog: Codable, Sendable, Hashable {
       }
     }
     return problems
+  }
+
+  /// Rule IDs are compared as exact UTF-8 bytes, not with Unicode canonical equivalence:
+  /// canonical comparison renormalizes a long combining sequence for every result that
+  /// references it, while the byte-count check makes mismatched lengths O(1).
+  static func sameID(_ a: String, _ b: String) -> Bool {
+    a.utf8.count == b.utf8.count && a.utf8.elementsEqual(b.utf8)
   }
 
   /// Clipped by Unicode scalars, not characters: one grapheme can hold megabytes of combining
