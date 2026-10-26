@@ -22,7 +22,7 @@ extension ScanReport {
     }
 
     let results = actionable.map { f in
-      SARIFKit.Result(
+      SARIFResult(
         ruleId: f.id, ruleIndex: ruleIndex[f.id], level: Self.level(f.severity),
         kind: f.status == .confirmed ? .fail : (f.status == .potential ? .review : .informational),
         message: Message(text: f.description.isEmpty ? f.title : f.description),
@@ -41,12 +41,12 @@ extension ScanReport {
     // Untested is not "no issue": surface it as notifications so it never reads as a clean pass.
     var notifications = findings.filter { $0.status == .notTested || $0.status == .notApplicable }
       .map {
-        SARIFKit.Notification(
+        SARIFNotification(
           level: .note,
           message: Message(text: "[\($0.status.rawValue)] \($0.title): \($0.description)"))
       }
     notifications += checks.filter { $0.outcome == .notTested || $0.outcome == .failed }.map {
-      SARIFKit.Notification(
+      SARIFNotification(
         level: $0.outcome == .failed ? .warning : .note,
         message: Message(
           text: "[\($0.outcome.rawValue)] \($0.check): \($0.reason ?? "no reason recorded")"))

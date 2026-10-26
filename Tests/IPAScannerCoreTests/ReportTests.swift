@@ -160,3 +160,11 @@ func writeSampleReportsForSchemaValidation() throws {
   let urls = try writeReports(report, formats: ReportFormat.allCases, to: out)
   #expect(urls.count == 4)
 }
+
+@Test func generatedReportsPassLosslessDecode() throws {
+  let report = try sampleReport()
+  let log = report.sarifLog()
+  #expect(try SARIFLog.decode(log.jsonData()) == log)
+  let bom = try report.cycloneDXBOM()
+  #expect(try BOM.decode(bom.jsonData()) == bom)
+}

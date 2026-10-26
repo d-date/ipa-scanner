@@ -54,8 +54,27 @@ private func sample() -> BOM {
   }
 
   @Test func serialNumberIsLowercaseUUID() {
-    let s = BOM().serialNumber
+    let s = BOM().serialNumber ?? ""
     #expect(s.hasPrefix("urn:uuid:") && s == s.lowercased())
+  }
+
+  @Test func serialNumberAndTimestampAreInjectable() throws {
+    let uuid = try #require(UUID(uuidString: "3E671687-395B-41F5-A30F-A58921A69B79"))
+    #expect(BOM.serialNumber(for: uuid) == "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79")
+    let bom = BOM(serialNumber: BOM.serialNumber(for: uuid))
+    #expect(bom.serialNumber == "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79")
+    #expect(BOM.timestamp(Date(timeIntervalSince1970: 0)) == "1970-01-01T00:00:00Z")
+    #expect(Metadata().timestamp == nil)
+    #expect(try bom.jsonData() == BOM(serialNumber: bom.serialNumber).jsonData())
+  }
+
+  @Test func enumRawValuesMatchSpec() {
+    #expect(ComponentType.operatingSystem.rawValue == "operating-system")
+    #expect(ComponentType.cryptographicAsset.rawValue == "cryptographic-asset")
+    #expect(HashAlgorithm.sha3x256.rawValue == "SHA3-256")
+    #expect(HashAlgorithm.blake2b512.rawValue == "BLAKE2b-512")
+    #expect(Technique.astFingerprint.rawValue == "ast-fingerprint")
+    #expect(IdentityField.omniborId.rawValue == "omniborId")
   }
 
   @Test func omitsNilOptionals() throws {
@@ -88,6 +107,83 @@ private func sample() -> BOM {
     bom.version = 0
     let problems = bom.validate()
     #expect(problems.count == 8, "\(problems)")
+  }
+
+  @Test func decodeAcceptsOwnOutput() throws {
+    let bom = sample()
+    #expect(try BOM.decode(bom.jsonData()) == bom)
+  }
+
+  @Test func decodesMinimalDocument() throws {
+    let bom = try BOM.decode(Data(#"{"bomFormat":"CycloneDX","specVersion":"1.6"}"#.utf8))
+    #expect(bom.version == 1 && bom.serialNumber == nil)
+    #expect(bom.validate().isEmpty)
+  }
+
+  @Test func decodesSingletonIdentity() throws {
+    let json = """
+      {"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"a",
+      "evidence":{"identity":{"field":"purl","confidence":0.5}}}]}
+      """
+    let bom = try BOM.decode(Data(json.utf8))
+    #expect(bom.components?[0].evidence?.identity == [Identity(field: .purl, confidence: 0.5)])
+    let out = String(decoding: try bom.jsonData(prettyPrinted: false), as: UTF8.self)
+    #expect(out.contains("\"identity\":[{"))
+  }
+
+  @Test func decodeRejectsUnsupportedMembers() throws {
+    let top = Data(
+      #"{"bomFormat":"CycloneDX","specVersion":"1.6","vulnerabilities":[{"id":"CVE-1"}]}"#.utf8)
+    #expect(throws: CycloneDXDecodingError.unsupportedMember("$.vulnerabilities")) {
+      try BOM.decode(top)
+    }
+    #expect(try BOM.decode(top, allowUnsupportedMembers: true).version == 1)
+    let nested = Data(
+      #"{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"a","components":[]}]}"#
+        .utf8)
+    #expect(throws: CycloneDXDecodingError.unsupportedMember("$.components[0].components")) {
+      try BOM.decode(nested)
+    }
+  }
+
+  @Test func decodeEnforcesMaxBytes() {
+    let data = Data(#"{"bomFormat":"CycloneDX","specVersion":"1.6"}"#.utf8)
+    #expect(throws: CycloneDXDecodingError.inputTooLarge(data.count)) {
+      try BOM.decode(data, maxBytes: 10)
+    }
+  }
+
+  @Test func validateChecksDependencyDuplicates() {
+    var bom = sample()
+    bom.dependencies = [
+      Dependency(ref: "app", dependsOn: ["a", "a"]),
+      Dependency(ref: "app"),
+    ]
+    bom.components?.append(Component(type: .library, bomRef: "a", name: "a"))
+    let p = bom.validate()
+    #expect(p.contains { $0.contains("duplicate dependsOn entry \"a\"") })
+    #expect(p.contains { $0.contains("duplicate dependency node \"app\"") })
+  }
+
+  @Test func validateChecksLicenseIdSyntaxAndTimestamp() {
+    var bom = sample()
+    bom.components?[0].licenses = [LicenseChoice(license: License(id: "MIT OR x"))]
+    bom.metadata?.timestamp = "yesterday"
+    var p = bom.validate()
+    #expect(p.contains { $0.contains("SPDX id syntax") })
+    #expect(p.contains { $0.contains("metadata.timestamp") })
+    bom.components?[0].licenses = [LicenseChoice(license: License(id: "Apache-2.0+"))]
+    for ok in ["2026-10-26T01:02:03Z", "2026-10-26T01:02:03.456+09:00"] {
+      bom.metadata?.timestamp = ok
+      p = bom.validate()
+      #expect(p.isEmpty, "\(ok): \(p)")
+    }
+  }
+
+  @Test func validateCapsDiagnostics() {
+    let bad = (0..<1500).map { _ in Component(type: .library, name: "") }
+    let p = BOM(components: bad).validate()
+    #expect(p.count == BOM.maxDiagnostics + 1 && p.last?.contains("truncated") == true)
   }
 
   /// Opt-in: writes a sample document so it can be checked against the official JSON schema.

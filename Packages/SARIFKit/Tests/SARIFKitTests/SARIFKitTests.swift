@@ -8,7 +8,7 @@ private func sample() -> SARIFLog {
     id: "IPA001", name: "ATSDisabled", shortDescription: Message(text: "ATS disabled"),
     help: Message(text: "Enable ATS", markdown: "**Enable** ATS"),
     defaultConfiguration: .init(level: .warning))
-  let result = Result(
+  let result = SARIFResult(
     ruleId: "IPA001", ruleIndex: 0, level: .warning, kind: .fail,
     message: Message(text: "NSAllowsArbitraryLoads is true"),
     locations: [
@@ -53,7 +53,7 @@ private func sample() -> SARIFLog {
     let log = SARIFLog(runs: [
       Run(
         tool: Tool(driver: ToolComponent(name: "t")),
-        results: [Result(ruleId: "X", message: Message(text: "m"))])
+        results: [SARIFResult(ruleId: "X", message: Message(text: "m"))])
     ])
     let json = String(decoding: try log.jsonData(prettyPrinted: false), as: UTF8.self)
     for key in [
@@ -100,6 +100,140 @@ private func sample() -> SARIFLog {
     #expect(bag["b"] == .double(1.5))
     #expect(bag["d"] == .array([.bool(true), .null]))
     #expect(bag["e"] == .object(["f": .object([:])]))
+  }
+
+  @Test func doesNotShadowStandardTypes() {
+    // Compiles only while `Result` / `Notification` still mean the stdlib / Foundation types.
+    let ok: Result<Int, any Error> = .success(1)
+    let note = Notification(name: Notification.Name("x"))
+    #expect((try? ok.get()) == 1 && note.name.rawValue == "x")
+  }
+
+  @Test func modelsAreHashableAndEncodeSameJSON() throws {
+    let result = SARIFResult(ruleId: "X", message: Message(text: "m"))
+    #expect(Set([result, result]).count == 1)
+    let json = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+    #expect(json.contains("\"ruleId\":\"X\""))
+  }
+
+  private func logWith(_ mutate: (inout SARIFLog) -> Void) -> [String] {
+    var log = sample()
+    mutate(&log)
+    return log.validate()
+  }
+
+  @Test func decodeAcceptsOwnOutput() throws {
+    let log = sample()
+    #expect(try SARIFLog.decode(log.jsonData()) == log)
+  }
+
+  @Test func decodeRejectsUnsupportedMembers() throws {
+    let json = """
+      {"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[
+      {"ruleId":"X","message":{"text":"m"},"suppressions":[{"kind":"external","status":"accepted"}]}]}]}
+      """
+    let data = Data(json.utf8)
+    #expect(throws: SARIFDecodingError.unsupportedMember("$.runs[0].results[0].suppressions")) {
+      try SARIFLog.decode(data)
+    }
+    let log = try SARIFLog.decode(data, allowUnsupportedMembers: true)
+    #expect(log.runs[0].results[0].ruleId == "X")
+  }
+
+  @Test func decodeEnforcesMaxBytes() {
+    let data = Data(#"{"version":"2.1.0","runs":[]}"#.utf8)
+    #expect(throws: SARIFDecodingError.inputTooLarge(data.count)) {
+      try SARIFLog.decode(data, maxBytes: 10)
+    }
+  }
+
+  @Test func decodesMinimalValidDocument() throws {
+    let log = try SARIFLog.decode(Data(#"{"version":"2.1.0","runs":[]}"#.utf8))
+    #expect(log.runs.isEmpty && log.schema == SARIFLog.schemaURI)
+    let run = try SARIFLog.decode(
+      Data(#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}}}]}"#.utf8)
+    ).runs[0]
+    #expect(run.results.isEmpty && run.tool.driver.rules.isEmpty)
+  }
+
+  @Test func hugeIntegersLoseExactness() throws {
+    let bag = try JSONDecoder().decode(
+      PropertyBag.self, from: Data(#"{"n":9223372036854775809}"#.utf8))
+    guard case .double(let d) = bag["n"] else {
+      Issue.record("expected .double, got \(String(describing: bag["n"]))")
+      return
+    }
+    #expect(d == 9_223_372_036_854_775_808.0)
+  }
+
+  @Test func validateChecksNumericBounds() {
+    let p = logWith {
+      $0.runs[0].results[0].locations = [
+        Location(
+          physicalLocation: .init(
+            artifactLocation: .init(uri: "a"),
+            region: Region(startColumn: 0, endLine: -1, endColumn: 0)))
+      ]
+      $0.runs[0].artifacts = [Artifact(length: -2)]
+    }
+    #expect(p.contains { $0.contains("startColumn must be >= 1") })
+    #expect(p.contains { $0.contains("endLine must be >= 1") })
+    #expect(p.contains { $0.contains("endColumn must be >= 1") })
+    #expect(p.contains { $0.contains("length must be >= -1") })
+    let order = logWith {
+      $0.runs[0].results[0].locations = [
+        Location(
+          physicalLocation: .init(
+            artifactLocation: .init(uri: "a"),
+            region: Region(startLine: 5, startColumn: 9, endLine: 5, endColumn: 2)))
+      ]
+    }
+    #expect(order.contains { $0.contains("endColumn 2 is before") })
+    let lines = logWith {
+      $0.runs[0].results[0].locations = [
+        Location(
+          physicalLocation: .init(
+            artifactLocation: .init(uri: "a"), region: Region(startLine: 5, endLine: 4)))
+      ]
+    }
+    #expect(lines.contains { $0.contains("endLine 4 is before") })
+    let edge = logWith { $0.runs[0].artifacts = [Artifact(length: -1)] }
+    #expect(edge.isEmpty)
+  }
+
+  @Test func validateChecksEveryURIField() {
+    for bad in ["file%ZZ", "file%", "a%4"] {
+      #expect(
+        logWith {
+          $0.runs[0].results[0].locations = [
+            Location(physicalLocation: .init(artifactLocation: .init(uri: bad)))
+          ]
+        }.count == 1, "\(bad)")
+    }
+    let ok = logWith {
+      $0.runs[0].results[0].locations?[0].physicalLocation?.artifactLocation.uri = "a%20b"
+    }
+    #expect(ok.isEmpty)
+    let p = logWith {
+      $0.runs[0].artifacts = [Artifact(location: .init(uri: "x y"))]
+      $0.runs[0].originalUriBaseIds = ["ROOT": .init(uri: "file:///%ZZ/")]
+      $0.runs[0].tool.driver.informationUri = "http://a b"
+      $0.runs[0].tool.driver.rules[0].helpUri = "bad%"
+    }
+    #expect(p.count == 4, "\(p)")
+  }
+
+  @Test func validateChecksEmptyDescriptions() {
+    let p = logWith {
+      $0.runs[0].tool.driver.rules[0].shortDescription.text = ""
+      $0.runs[0].tool.driver.rules[0].help = Message(text: "")
+      $0.runs[0].invocations = [
+        Invocation(
+          executionSuccessful: true,
+          toolExecutionNotifications: [SARIFNotification(message: Message(text: ""))])
+      ]
+    }
+    #expect(p.count == 3, "\(p)")
   }
 
   /// Opt-in: writes a sample document so it can be checked against the official JSON schema.
