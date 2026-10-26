@@ -1,3 +1,8 @@
+// MachOFixtures: synthetic Mach-O / FAT / code-signature builders for tests.
+//
+// TEST SUPPORT ONLY. This product is not covered by semantic-versioning guarantees: its API may
+// change in any release and it must not be linked into shipping binaries. Its builders can
+// produce deliberately malformed images.
 import Foundation
 
 /// Byte writer; little-endian by default.
@@ -63,7 +68,14 @@ public struct TestImage {
   public var cryptID: UInt32?
   public var cryptOffset: UInt32 = 0x1000
   public var cryptSize: UInt32 = 0x2000
+  /// When true (default) and `cryptID` is set, the image is zero-padded so the crypt range lies
+  /// inside it; set false to build records that point outside the slice.
+  public var padToCryptRange = true
   public var symbols: [(name: String, type: UInt8)] = []
+  /// `n_value` overrides by symbol index (default: 0 for undefined symbols, 0x1000 otherwise).
+  public var symbolValues: [Int: UInt64] = [:]
+  /// Extra external symbols whose `strx` points at a distinct empty string each.
+  public var zeroNameSymbols = 0
   public var signature: Data?
   /// LC_RPATH entries; the default matches the historical fixture.
   public var rpaths: [String] = ["@executable_path/Frameworks"]
@@ -92,14 +104,29 @@ public struct TestImage {
     var strtab = Bytes()
     strtab.u8(0)
     var nlist = Bytes()
-    for s in symbols {
+    for (i, s) in symbols.enumerated() {
       nlist.u32(UInt32(strtab.d.count))
       nlist.u8(s.type)
       nlist.u8(s.type & 0x0e == 0 ? 0 : 1)
       nlist.u16(0)
-      nlist.u64(0x1000)
+      let undefined = s.type & 0xe0 == 0 && s.type & 0x0e == 0
+      nlist.u64(symbolValues[i] ?? (undefined ? 0 : 0x1000))
       strtab.cstr(s.name)
     }
+    if zeroNameSymbols > 0 {
+      let base = strtab.d.count
+      var raw = [UInt8]()
+      raw.reserveCapacity(zeroNameSymbols * 16)
+      for i in 0..<zeroNameSymbols {
+        let strx = UInt32(base + i)
+        raw += [UInt8(strx & 0xff), UInt8((strx >> 8) & 0xff), UInt8((strx >> 16) & 0xff)]
+        raw += [UInt8(strx >> 24), 0x01, 1, 0, 0]
+        raw += [UInt8](repeating: 0, count: 8)
+      }
+      nlist.d.append(contentsOf: raw)
+      strtab.d.append(Data(count: zeroNameSymbols))
+    }
+    let symbolCount = symbols.count + zeroNameSymbols
     let symoff = Self.payloadOffset
     let stroff = symoff + nlist.d.count
     let sigoff = stroff + strtab.d.count
@@ -204,13 +231,13 @@ public struct TestImage {
           b.u32(0)
         })
     }
-    if !symbols.isEmpty {
+    if symbolCount > 0 {
       cmds.append(
         le { b in
           b.u32(0x2)
           b.u32(24)
           b.u32(UInt32(symoff))
-          b.u32(UInt32(symbols.count))
+          b.u32(UInt32(symbolCount))
           b.u32(UInt32(stroff))
           b.u32(UInt32(strtab.d.count))
         })
@@ -245,12 +272,16 @@ public struct TestImage {
       out.append(Data(count: max(0, blob.offset - out.count)))
       out += blob.data
     }
+    if cryptID != nil, padToCryptRange {
+      out.append(Data(count: max(0, Int(cryptOffset) + Int(cryptSize) - out.count)))
+    }
     return out
   }
 }
 
 public func codeDirectory(
-  identifier: String, team: String, version: UInt32 = 0x20400, hashType: UInt8 = 2
+  identifier: String, team: String, version: UInt32 = 0x20400, hashType: UInt8 = 2,
+  codeLimit: UInt32 = 0x2000, codeLimit64: UInt64 = 0
 ) -> Data {
   let hashSize: UInt8 = hashType == 1 ? 20 : 32
   var tail = Bytes()
@@ -269,7 +300,7 @@ public func codeDirectory(
   b.u32(88)
   b.u32(0)
   b.u32(2)
-  b.u32(0x2000)
+  b.u32(codeLimit)
   b.u8(hashSize)
   b.u8(hashType)
   b.u8(0)
@@ -278,7 +309,7 @@ public func codeDirectory(
   b.u32(0)
   b.u32(UInt32(teamOffset))
   b.u32(0)
-  b.u64(0)
+  b.u64(codeLimit64)
   b.u64(0)
   b.u64(0x4000)
   b.u64(1)

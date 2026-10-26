@@ -1,21 +1,33 @@
 import Foundation
 
-public struct MachOFile: Sendable {
+/// A parsed Mach-O file: either a single thin image or a FAT (universal) container.
+///
+/// Parsing is eager and treats `data` as untrusted: all reads are bounds-checked, malformed
+/// input throws ``MachOError`` and nothing is executed or mapped.
+public struct MachOFile: Sendable, Hashable {
+  /// True if the file was a FAT container (even with a single architecture).
   public let isFat: Bool
+  /// One slice for a thin file, otherwise one per FAT architecture, in file order.
   public let slices: [MachOSlice]
 
+  /// Maximum FAT architecture count accepted; a larger or zero count throws ``MachOError/malformed(_:)``.
   public static let maxFatArchitectures: UInt32 = 64
 
+  /// Parses a thin Mach-O or FAT32/FAT64 file.
+  ///
+  /// FAT slices must lie inside the file and must not overlap each other, so no region is parsed
+  /// more than once. Throws ``MachOError`` for unrecoverable problems; recoverable ones end up in
+  /// each slice's ``MachOSlice/parseWarnings``.
   public init(data: Data) throws {
     let file = Reader(data: data, bigEndian: true)
     guard file.size >= 4 else { throw MachOError.truncated("file shorter than magic") }
     let magic = try file.u32(0)
-    guard magic == 0xcafe_babe || magic == 0xcafe_babf else {
+    guard magic == MachOMagic.fat32 || magic == MachOMagic.fat64 else {
       isFat = false
-      slices = [try MachOSlice(file: file, fileOffset: 0, size: file.size)]
+      slices = [try MachOSliceParser.parse(file: file, fileOffset: 0, size: file.size)]
       return
     }
-    let is64 = magic == 0xcafe_babf
+    let is64 = magic == MachOMagic.fat64
     let count = try file.u32(4)
     guard count > 0, count <= Self.maxFatArchitectures else {
       throw MachOError.malformed("invalid fat arch count \(count)")
@@ -35,19 +47,18 @@ public struct MachOFile: Sendable {
         throw MachOError.malformed("fat slice \(i) overlaps another slice")
       }
       ranges.append(offset..<offset + size)
-      result.append(try MachOSlice(file: file, fileOffset: offset, size: size))
+      result.append(try MachOSliceParser.parse(file: file, fileOffset: offset, size: size))
     }
     isFat = true
     slices = result
   }
 
+  /// Cheap magic-number sniff (thin or FAT, either byte order); does not validate the rest.
   public static func isMachO(_ data: Data) -> Bool {
-    guard data.count >= 4 else { return false }
-    let s = data.startIndex
-    let m =
-      (UInt32(data[s]) << 24) | (UInt32(data[s + 1]) << 16) | (UInt32(data[s + 2]) << 8)
-      | UInt32(data[s + 3])
-    return [0xfeed_face, 0xfeed_facf, 0xcefa_edfe, 0xcffa_edfe, 0xcafe_babe, 0xcafe_babf].contains(
-      m)
+    guard let m = try? Reader(data: data, bigEndian: true).u32(0) else { return false }
+    return [
+      MachOMagic.thin32, MachOMagic.thin64, MachOMagic.thin32Swapped, MachOMagic.thin64Swapped,
+      MachOMagic.fat32, MachOMagic.fat64,
+    ].contains(m)
   }
 }

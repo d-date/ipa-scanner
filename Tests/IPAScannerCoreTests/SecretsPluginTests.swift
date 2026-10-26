@@ -247,6 +247,19 @@ private func secretsIPA(_ files: [String: String], main: Data? = nil) -> IPABuil
     #expect(c.outcome == .partial && c.reason?.contains("FairPlay") == true)
   }
 
+  @Test func outOfRangeCryptRecordIsPartialAndStillScansEverything() throws {
+    let img = hardenedImage {
+      $0.cryptID = 1
+      $0.cryptOffset = 0x10_0000
+      $0.padToCryptRange = false
+      $0.blobs = [(0x1100, utf8("v=\(github)\0"))]
+    }
+    let r = try run(plugin, secretsIPA([:], main: img.data()))
+    #expect(r.findings("IOS-SECRET-010").count == 1)
+    let c = try #require(r.check("secrets-binaries"))
+    #expect(c.outcome == .partial && c.reason?.contains("outside its slice") == true)
+  }
+
   @Test func unparsableBinaryIsNotScannedAndNotTested() throws {
     let r = try run(plugin, secretsIPA([:], main: utf8("not macho " + github)))
     #expect(r.finding("IOS-SECRET-010") == nil)

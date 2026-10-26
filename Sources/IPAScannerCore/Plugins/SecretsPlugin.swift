@@ -147,17 +147,22 @@ public struct SecretsPlugin: ScannerPlugin {
       budget -= min(budget, UInt64(data.count))
       let excluded = file.slices.flatMap(\.encryptedFileRanges)
       scanBinary(path, data: data, excluded: excluded, state: state)
-      if excluded.isEmpty {
+      let invalidRange = file.slices.contains(where: \.hasInvalidEncryptionRange)
+      if excluded.isEmpty && !invalidRange {
         acc.record(
           "secrets-binaries", method: binMethod, masvs: filePaths, mastg: ["MASTG-TEST-0213"],
           .completed)
       } else {
         let bytes = excluded.reduce(UInt64(0)) { $0 + ($1.upperBound - $1.lowerBound) }
+        var reason =
+          "\(short): \(bytes) bytes FairPlay-encrypted (__TEXT incl. __cstring) not scanned; decrypt the IPA to cover them"
+        if invalidRange {
+          reason +=
+            "; an encryption record points outside its slice, so the encrypted extent is unknown (the whole file was scanned)"
+        }
         acc.record(
           "secrets-binaries", method: binMethod, masvs: filePaths, mastg: ["MASTG-TEST-0213"],
-          .partial,
-          "\(short): \(bytes) bytes FairPlay-encrypted (__TEXT incl. __cstring) not scanned; decrypt the IPA to cover them"
-        )
+          .partial, reason)
       }
     }
 

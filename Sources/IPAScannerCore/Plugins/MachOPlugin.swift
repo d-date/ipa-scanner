@@ -180,6 +180,12 @@ public struct MachOPlugin: ScannerPlugin {
 
       if slice.isEncrypted {
         if !encrypted.contains(path) { encrypted.append(path) }
+        if slice.hasInvalidEncryptionRange {
+          // First, so the reason survives the three-warning cut-off below.
+          warnings.insert(
+            "\(short) [\(arch)]: encryption record points outside the slice; encrypted extent unknown",
+            at: 0)
+        }
         let lcEnd = slice.loadCommands.map { $0.offset + UInt64($0.size) }.max() ?? 0
         if slice.encryptedFileRanges.contains(where: { $0.lowerBound - slice.fileOffset < lcEnd }) {
           warnings.append(

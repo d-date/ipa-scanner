@@ -145,6 +145,20 @@ import Testing
     #expect(r.check("macho-code-level-analysis")?.reason?.contains("decrypt") == true)
   }
 
+  @Test func outOfRangeCryptRecordMakesChecksPartial() throws {
+    let r = try run(
+      plugin,
+      ipa(
+        main: hardenedImage {
+          $0.cryptID = 1
+          $0.cryptOffset = 0x10_0000
+          $0.padToCryptRange = false
+        }.data()))
+    #expect(r.finding("IOS-MACHO-009") != nil)
+    let c = try #require(r.check("macho-pie"))
+    #expect(c.outcome == .partial && c.reason?.contains("outside the slice") == true)
+  }
+
   @Test func fatBinaryReportsPerArchitecture() throws {
     let arm64 = hardenedImage()
     let armv7 = hardenedImage {

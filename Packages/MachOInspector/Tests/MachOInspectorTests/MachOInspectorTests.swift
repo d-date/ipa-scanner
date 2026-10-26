@@ -78,6 +78,8 @@ private var signed: TestImage {
     #expect(!MachOFile.isMachO(Data([0x7f, 0x45, 0x4c, 0x46])))
     #expect(!MachOFile.isMachO(Data([0xfe])))
     #expect(!MachOFile.isMachO(Data()))
+    // A Data slice has a non-zero startIndex.
+    #expect(MachOFile.isMachO((Data([9, 9]) + signed.data()).dropFirst(2)))
   }
 }
 
@@ -136,7 +138,11 @@ private var signed: TestImage {
     let enc = try MachOFile(data: img.data()).slices[0]
     #expect(enc.isEncrypted)
     #expect(
-      enc.encryptionInfo == [EncryptionInfo(cryptOffset: 0x1000, cryptSize: 0x2000, cryptID: 1)])
+      enc.encryptionInfo == [
+        EncryptionInfo(
+          cryptOffset: 0x1000, cryptSize: 0x2000, cryptID: 1, isWithinSlice: true)
+      ])
+    #expect(!enc.hasInvalidEncryptionRange && enc.parseWarnings.isEmpty)
     #expect(enc.encryptedFileRanges == [0x1000..<0x3000])
 
     img.cryptID = 0
@@ -148,7 +154,89 @@ private var signed: TestImage {
   }
 }
 
+@Suite struct EncryptionRangeTests {
+  @Test func rangeCannotReachIntoNextFatSlice() throws {
+    var a = TestImage()
+    a.cryptID = 1
+    a.cryptOffset = 0x1000
+    a.cryptSize = 0x1000
+    a.padToCryptRange = false  // slice is far smaller than the declared range
+    let file = try MachOFile(data: fat([(0x0100_000c, 0, a.data()), (12, 9, TestImage().data())]))
+    let (sa, sb) = (file.slices[0], file.slices[1])
+    #expect(sa.isEncrypted && sa.hasInvalidEncryptionRange)
+    #expect(sa.encryptedFileRanges.isEmpty)
+    #expect(sa.encryptionInfo.first?.isWithinSlice == false)
+    #expect(sa.encryptionInfo.first?.cryptSize == 0x1000)
+    #expect(sa.parseWarnings.contains { $0.contains("encrypted range outside slice") })
+    #expect(!sb.isEncrypted && sb.encryptedFileRanges.isEmpty)
+  }
+
+  @Test func boundaryAndOverflowRanges() throws {
+    var img = TestImage()
+    img.cryptID = 1
+    img.padToCryptRange = false
+    let size = try MachOFile(data: img.data()).slices[0].size
+    // Exactly reaching the end of the slice is valid.
+    img.cryptOffset = UInt32(size) - 0x100
+    img.cryptSize = 0x100
+    var s = try MachOFile(data: img.data()).slices[0]
+    #expect(!s.hasInvalidEncryptionRange && s.encryptedFileRanges.count == 1)
+    // One byte past the end, and a wrapping 32-bit sum, are both rejected.
+    img.cryptSize = 0x101
+    s = try MachOFile(data: img.data()).slices[0]
+    #expect(s.hasInvalidEncryptionRange && s.encryptedFileRanges.isEmpty)
+    img.cryptOffset = 0xffff_ff00
+    img.cryptSize = 0x200
+    s = try MachOFile(data: img.data()).slices[0]
+    #expect(s.isEncrypted && s.encryptedFileRanges.isEmpty)
+  }
+
+  @Test func outOfRangeRecordWithoutCryptIDIsNotAWarning() throws {
+    var img = TestImage()
+    img.cryptID = 0
+    img.cryptSize = 0x7000_0000
+    img.padToCryptRange = false
+    let s = try MachOFile(data: img.data()).slices[0]
+    #expect(!s.isEncrypted && !s.hasInvalidEncryptionRange && s.parseWarnings.isEmpty)
+  }
+}
+
 @Suite struct SymbolTests {
+  @Test func commonSymbolsAreNotImports() throws {
+    var img = TestImage()
+    img.symbols = [("_import", 0x01), ("_common", 0x01)]
+    img.symbolValues = [1: 8]
+    let s = try MachOFile(data: img.data()).slices[0]
+    #expect(s.symbols[1].isUndefined && s.symbols[1].isCommon && !s.symbols[0].isCommon)
+    #expect(s.importedSymbols == ["_import"])
+  }
+
+  private func parseThin(_ data: Data, _ limits: SymbolLimits) throws -> MachOSlice {
+    let file = Reader(data: data, bigEndian: true)
+    return try MachOSliceParser.parse(file: file, fileOffset: 0, size: file.size, limits: limits)
+  }
+
+  @Test func manyDistinctEmptyNamesAreCapped() throws {
+    var img = TestImage()
+    img.zeroNameSymbols = 1000
+    var limits = SymbolLimits()
+    limits.maxSymbols = 100
+    var s = try parseThin(img.data(), limits)
+    #expect(s.symbols.count == 100 && s.symbols.allSatisfy { $0.name.isEmpty })
+    #expect(s.parseWarnings.contains { $0.contains("capped at 100") })
+
+    // The memory estimate (count * stride + name bytes) also stops decoding.
+    limits = SymbolLimits()
+    limits.maxSymbolMemory = 50 * MemoryLayout<Symbol>.stride
+    s = try parseThin(img.data(), limits)
+    #expect(s.symbols.count == 50)
+    #expect(s.parseWarnings.contains { $0.contains("memory bound") })
+
+    // Real limits: the documented bound is realistic and a normal image is unaffected.
+    #expect(MachOSlice.maxSymbols == 4_000_000)
+    #expect(try parseThin(img.data(), SymbolLimits()).symbols.count == 1000)
+  }
+
   @Test func importsAndStabs() throws {
     let s = try MachOFile(data: signed.data()).slices[0]
     #expect(s.symbols.map(\.name) == ["___stack_chk_fail", "_objc_release", "_main", "_stab_fun"])
@@ -182,6 +270,57 @@ private var signed: TestImage {
     #expect(sig.entitlementsDER == nil)
     #expect(sig.hasRequirements)
     #expect(sig.hasCMSSignature && sig.cmsSignatureSize == 4)
+  }
+
+  private func parse(_ blob: Data) throws -> MachOSlice {
+    var img = TestImage()
+    img.signature = blob
+    return try MachOFile(data: img.data()).slices[0]
+  }
+
+  @Test func duplicateSlotsAreRejected() throws {
+    let cd = codeDirectory(identifier: "a", team: "T")
+    // Six slot-0 entries would exhaust the CodeDirectory cap and hide later ones.
+    var s = try parse(superBlob(Array(repeating: (slot: 0, data: cd), count: 6)))
+    #expect(s.codeSignature == nil && !s.parseWarnings.isEmpty)
+    // Two entitlement slots would expose only the first.
+    let e1 = simpleBlob(magic: 0xfade_7171, payload: Data("<a/>".utf8))
+    let e2 = simpleBlob(magic: 0xfade_7171, payload: Data("<b/>".utf8))
+    s = try parse(superBlob([(5, e1), (5, e2)]))
+    #expect(s.codeSignature == nil && !s.parseWarnings.isEmpty)
+  }
+
+  @Test func blobsMustNotOverlapOrPrecedeTheTable() throws {
+    let req = simpleBlob(magic: 0xfade_0c01, payload: Data())
+    let shared =
+      be { b in
+        b.u32(0xfade_0cc0)
+        b.u32(UInt32(12 + 16 + req.count))
+        b.u32(2)
+        b.u32(2)
+        b.u32(28)
+        b.u32(0x1234)
+        b.u32(28)
+      } + req
+    var s = try parse(shared)
+    #expect(s.codeSignature == nil && !s.parseWarnings.isEmpty)
+
+    var intoTable = superBlob([(2, req)])
+    patch(&intoTable, at: 16, u32: 4, bigEndian: true)  // blob offset inside the index table
+    s = try parse(intoTable)
+    #expect(s.codeSignature == nil && !s.parseWarnings.isEmpty)
+  }
+
+  @Test func codeLimitPrefers64BitWhenSet() throws {
+    func limit(_ v: UInt32, _ l32: UInt32, _ l64: UInt64) throws -> UInt64? {
+      let cd = codeDirectory(
+        identifier: "a", team: "T", version: v, codeLimit: l32, codeLimit64: l64)
+      return try parse(superBlob([(0, cd)])).codeSignature?.codeDirectories.first?.codeLimit
+    }
+    #expect(try limit(0x20400, 0x2000, 0x1_0000_0000) == 0x1_0000_0000)
+    #expect(try limit(0x20400, 0xffff_ffff, 0x1_0000_0000) == 0x1_0000_0000)
+    #expect(try limit(0x20400, 0x2000, 0) == 0x2000)
+    #expect(try limit(0x20200, 0x2000, 0x1_0000_0000) == 0x2000)  // field absent before 0x20300
   }
 
   @Test func emptyCMSBlobMeansUnsigned() throws {

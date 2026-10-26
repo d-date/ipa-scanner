@@ -1,9 +1,14 @@
 import Foundation
 
-public enum MachOError: Error, Equatable {
+/// Errors that abort parsing. Recoverable problems are reported as ``MachOSlice/parseWarnings`` instead.
+public enum MachOError: Error, Sendable, Hashable {
+  /// A read or range extends past the end of its containing slice, command or file.
   case truncated(String)
+  /// The slice does not start with a Mach-O magic number.
   case invalidMagic(UInt32)
+  /// `ncmds` exceeds ``MachOSlice/maxLoadCommands``.
   case tooManyLoadCommands(UInt32)
+  /// A structural field is invalid (bad `cmdsize`, FAT count, overlapping FAT slices, ...).
   case malformed(String)
 }
 
