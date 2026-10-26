@@ -36,7 +36,7 @@ import Testing
     let slice = try MachOFile(data: d).slices[0]
     #expect(slice.symbols.count == 20_000)
     #expect(slice.symbols.allSatisfy { $0.name.isEmpty })
-    #expect(slice.parseWarnings.contains { $0.contains("scan budget exhausted") })
+    #expect(slice.parseWarnings.contains { $0.contains("unterminated") })
   }
 
   @Test func manyShortValidNamesStayWithinScanBudget() throws {
@@ -47,6 +47,36 @@ import Testing
     let slice = try MachOFile(data: img.data()).slices[0]
     #expect(slice.importedSymbols.contains("_strcpy"))
     #expect(!slice.parseWarnings.contains { $0.contains("scan budget") })
+  }
+
+  @Test func overlappingValidNamesDoNotHideLaterImports() throws {
+    // Codex counterexample: three NUL-terminated 4,095-byte names, a symbol for every suffix of
+    // them (~25 MB of rescanning under a flat scan budget), and a final `_strcpy` import.
+    var img = TestImage()
+    img.symbols = [("_x", 0x0f)]  // string table starts "\0_x\0"
+    let suffixes = 3 * 4096
+    img.zeroNameSymbols = suffixes + 12
+    var d = img.data()
+    let symtab = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 2 })
+    let symoff = Int(u32LE(d, Int(symtab.offset) + 8))
+    let stroff = Int(u32LE(d, Int(symtab.offset) + 16))
+    let base = 4
+    var table = Data()
+    for c in [UInt8(0x61), 0x62, 0x63] { table += Data(repeating: c, count: 4095) + Data([0]) }
+    // A fresh (uncached) location for the import name, inside the trailing zero padding.
+    let importStrx = UInt32(base + table.count)
+    table += Data("_strcpy".utf8) + Data([0])
+    d.replaceSubrange(stroff + base..<stroff + base + table.count, with: table)
+    for i in 0..<img.zeroNameSymbols {
+      let entry = symoff + 16 * (1 + i)
+      let strx: UInt32 =
+        i == img.zeroNameSymbols - 1 ? importStrx : UInt32(base + min(i, suffixes - 1))
+      patch(&d, at: entry, u32: strx)
+    }
+    let slice = try MachOFile(data: d).slices[0]
+    #expect(slice.symbols.last?.name == "_strcpy")
+    #expect(slice.importedSymbols.contains("_strcpy"))
+    #expect(slice.symbols[1].name.utf8.count == 4095)
   }
 
   @Test func namesAreChargedBeforeDecoding() throws {

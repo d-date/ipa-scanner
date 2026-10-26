@@ -64,6 +64,30 @@ struct Reader: Sendable {
     return Data(data[start..<start + Int(len)])
   }
 
+  /// Window offsets of every NUL byte, ascending. One linear pass; lets callers resolve many
+  /// (possibly overlapping) string references by binary search instead of rescanning.
+  func nulOffsets() -> [UInt32] {
+    var out: [UInt32] = []
+    out.reserveCapacity(nulCount())
+    forEachNul { out.append(UInt32($0)) }
+    return out
+  }
+
+  /// Number of NUL bytes in the window (used to charge the index before building it).
+  func nulCount() -> Int {
+    var n = 0
+    forEachNul { _ in n += 1 }
+    return n
+  }
+
+  private func forEachNul(_ body: (Int) -> Void) {
+    data.withUnsafeBytes { raw in
+      let bytes = raw.bindMemory(to: UInt8.self)
+      let lower = Int(base)
+      for i in 0..<Int(size) where bytes[lower + i] == 0 { body(i) }
+    }
+  }
+
   /// Length of the NUL-terminated string at `off`, excluding the NUL. Nil if `off` is outside
   /// the window, the NUL is not inside the window, or the string is longer than `maxLen`
   /// (never a silent truncation or an unterminated string accepted as complete).

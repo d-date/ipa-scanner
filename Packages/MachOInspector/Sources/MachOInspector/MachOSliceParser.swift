@@ -324,12 +324,31 @@ struct MachOSliceParser {
     let strings = try r.sub(stroff, strLen)
     var badNames = 0
     var budgetExceeded = false
-    // Failed or uncached lookups rescan up to 4 KiB each; bound the total scan work linearly in
-    // the string table so overlapping, unterminated references cannot burn CPU quadratically.
+    // Resolve names through a NUL index (one linear pass, binary search per lookup) so that
+    // overlapping or unterminated references cost O(log n) instead of a rescan each. The index
+    // is charged to the shared budget; if it is unaffordable, fall back to bounded rescans.
+    // strsize is a UInt32, so window offsets fit in UInt32.
+    let nulCount = strLen > 0 ? UInt64(strings.nulCount()) : 0
+    let nuls: [UInt32]? =
+      nulCount * 4 <= UInt64(budget.remaining) && budget.charge(Int(nulCount * 4))
+      ? strings.nulOffsets() : nil
     var scanBudget = strLen &* 4 &+ (16 << 20)
     var scanExhausted = false
     func scanName(_ strx: UInt64) -> Int? {
-      guard !scanExhausted, strx < strLen else { return nil }
+      guard strx < strLen else { return nil }
+      if let nuls {
+        // First NUL at or after strx.
+        var lo = 0
+        var hi = nuls.count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          if UInt64(nuls[mid]) < strx { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < nuls.count else { return nil }
+        let length = UInt64(nuls[lo]) - strx
+        return length <= 4096 ? Int(length) : nil
+      }
+      guard !scanExhausted else { return nil }
       let length = strings.cStringLength(strx)
       // Charge the bytes actually examined (name + NUL, or the whole window on failure).
       let used = length.map { UInt64($0) + 1 } ?? min(strLen - strx, 4097)

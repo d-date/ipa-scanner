@@ -208,9 +208,12 @@ extension UInt8 {
 }
 
 extension BOM {
-  /// Input-derived strings are clipped in diagnostics so output stays linear in the number of
+  /// Clipped by Unicode scalars, not characters: one grapheme can hold megabytes of combining
+  /// marks. Input-derived strings are clipped in diagnostics so output stays linear in the number of
   /// problems rather than problems x string length.
   static func clip(_ s: String, max: Int = 120) -> String {
-    s.utf8.count <= max ? s : String(s.prefix(max)) + "…(\(s.utf8.count) bytes)"
+    s.unicodeScalars.count <= max
+      ? s
+      : String(String.UnicodeScalarView(s.unicodeScalars.prefix(max))) + "…(\(s.utf8.count) bytes)"
   }
 }

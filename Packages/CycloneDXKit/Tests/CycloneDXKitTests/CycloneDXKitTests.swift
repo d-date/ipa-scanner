@@ -181,6 +181,11 @@ private func sample() -> BOM {
     }
   }
 
+  @Test func diagnosticsClipCombiningMarkStrings() {
+    let ref = "r" + String(repeating: "\u{0301}", count: 100_000)
+    #expect(BOM(dependencies: [Dependency(ref: ref)]).validate().allSatisfy { $0.utf8.count < 600 })
+  }
+
   @Test func diagnosticsClipLongInputStrings() {
     let longRef = String(repeating: "r", count: 256 * 1024)
     let deps = (0..<500).map { _ in Dependency(ref: longRef) }

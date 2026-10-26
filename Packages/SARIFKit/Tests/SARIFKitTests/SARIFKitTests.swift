@@ -152,6 +152,16 @@ private func sample() -> SARIFLog {
     #expect(log.runs.count == 1)
   }
 
+  @Test func diagnosticsClipCombiningMarkStrings() {
+    let id = "r" + String(repeating: "\u{0301}", count: 100_000)
+    let rule = ReportingDescriptor(id: id, shortDescription: Message(text: "s"))
+    let result = SARIFResult(
+      ruleId: "x", ruleIndex: 0, level: .warning, message: Message(text: "m"))
+    let log = SARIFLog(
+      runs: [Run(tool: Tool(driver: ToolComponent(name: "t", rules: [rule])), results: [result])])
+    #expect(log.validate().allSatisfy { $0.utf8.count < 600 })
+  }
+
   @Test func diagnosticsClipLongInputStrings() {
     let longID = String(repeating: "r", count: 256 * 1024)
     let rule = ReportingDescriptor(id: longID, shortDescription: Message(text: "s"))
