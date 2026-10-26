@@ -330,13 +330,16 @@ struct MachOSliceParser {
     var scanExhausted = false
     func scanName(_ strx: UInt64) -> Int? {
       guard !scanExhausted, strx < strLen else { return nil }
-      let cost = min(strLen - strx, 4097)
-      guard cost <= scanBudget else {
+      let length = strings.cStringLength(strx)
+      // Charge the bytes actually examined (name + NUL, or the whole window on failure).
+      let used = length.map { UInt64($0) + 1 } ?? min(strLen - strx, 4097)
+      if used >= scanBudget {
+        scanBudget = 0
         scanExhausted = true
-        return nil
+      } else {
+        scanBudget -= used
       }
-      scanBudget -= cost
-      return strings.cStringLength(strx)
+      return length
     }
     var names: [UInt64: String] = [:]
     var out: [Symbol] = []

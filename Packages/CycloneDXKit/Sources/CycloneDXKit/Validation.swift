@@ -16,17 +16,17 @@ extension BOM {
   public func validate() -> [String] {
     var d = Diagnostics()
     if bomFormat != Self.format {
-      d.add("bomFormat must be \(Self.format), got \"\(bomFormat)\"")
+      d.add("bomFormat must be \(Self.format), got \"\(BOM.clip(bomFormat))\"")
     }
     if specVersion != Self.specification {
-      d.add("specVersion must be \(Self.specification), got \"\(specVersion)\"")
+      d.add("specVersion must be \(Self.specification), got \"\(BOM.clip(specVersion))\"")
     }
     if let serialNumber, !Self.isValidSerialNumber(serialNumber) {
-      d.add("serialNumber must be urn:uuid:<lowercase UUID>, got \"\(serialNumber)\"")
+      d.add("serialNumber must be urn:uuid:<lowercase UUID>, got \"\(BOM.clip(serialNumber))\"")
     }
     if version < 1 { d.add("version must be >= 1, got \(version)") }
     if let ts = metadata?.timestamp, !Self.isValidTimestamp(ts) {
-      d.add("metadata.timestamp must be an RFC 3339 date-time, got \"\(ts)\"")
+      d.add("metadata.timestamp must be an RFC 3339 date-time, got \"\(BOM.clip(ts))\"")
     }
 
     var refs = Set<[Unicode.Scalar]>()
@@ -42,18 +42,18 @@ extension BOM {
     var nodes = Set<[Unicode.Scalar]>()
     for (n, dep) in (dependencies ?? []).enumerated() {
       if !refs.contains(Self.scalars(dep.ref)) {
-        d.add("dependencies[\(n)]: ref \"\(dep.ref)\" does not match any bom-ref")
+        d.add("dependencies[\(n)]: ref \"\(BOM.clip(dep.ref))\" does not match any bom-ref")
       }
       if !nodes.insert(Self.scalars(dep.ref)).inserted {
-        d.add("dependencies[\(n)]: duplicate dependency node \"\(dep.ref)\"")
+        d.add("dependencies[\(n)]: duplicate dependency node \"\(BOM.clip(dep.ref))\"")
       }
       var targets = Set<[Unicode.Scalar]>()
       for target in dep.dependsOn ?? [] {
         if !refs.contains(Self.scalars(target)) {
-          d.add("dependencies[\(n)]: dependsOn \"\(target)\" does not match any bom-ref")
+          d.add("dependencies[\(n)]: dependsOn \"\(BOM.clip(target))\" does not match any bom-ref")
         }
         if !targets.insert(Self.scalars(target)).inserted {
-          d.add("dependencies[\(n)]: duplicate dependsOn entry \"\(target)\"")
+          d.add("dependencies[\(n)]: duplicate dependsOn entry \"\(BOM.clip(target))\"")
         }
       }
     }
@@ -144,11 +144,11 @@ extension BOM {
       if ref.isEmpty {
         problems.add("\(at): bom-ref must not be empty")
       } else if !refs.insert(Self.scalars(ref)).inserted {
-        problems.add("\(at): duplicate bom-ref \"\(ref)\"")
+        problems.add("\(at): duplicate bom-ref \"\(BOM.clip(ref))\"")
       }
     }
     if let purl = c.purl, !Self.isValidPurl(purl) {
-      problems.add("\(at): purl \"\(purl)\" is not valid package URL syntax")
+      problems.add("\(at): purl \"\(BOM.clip(purl))\" is not valid package URL syntax")
     }
     for (h, hash) in (c.hashes ?? []).enumerated() {
       let isHex = hash.content.utf8.allSatisfy {
@@ -167,7 +167,8 @@ extension BOM {
       }
       // Syntax only; membership in the SPDX license list is not checked.
       if let id = lic.id, !Self.isValidSPDXIdSyntax(id) {
-        problems.add("\(at).licenses[\(l)]: license.id \"\(id)\" is not valid SPDX id syntax")
+        problems.add(
+          "\(at).licenses[\(l)]: license.id \"\(BOM.clip(id))\" is not valid SPDX id syntax")
       }
     }
     for (n, identity) in (c.evidence?.identity ?? []).enumerated() {
@@ -203,5 +204,13 @@ extension BOM {
 extension UInt8 {
   fileprivate var isHexDigit: Bool {
     (0x30...0x39).contains(self) || (0x41...0x46).contains(self) || (0x61...0x66).contains(self)
+  }
+}
+
+extension BOM {
+  /// Input-derived strings are clipped in diagnostics so output stays linear in the number of
+  /// problems rather than problems x string length.
+  static func clip(_ s: String, max: Int = 120) -> String {
+    s.utf8.count <= max ? s : String(s.prefix(max)) + "…(\(s.utf8.count) bytes)"
   }
 }

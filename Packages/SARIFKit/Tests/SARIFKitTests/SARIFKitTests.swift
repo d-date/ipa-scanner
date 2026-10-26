@@ -152,6 +152,19 @@ private func sample() -> SARIFLog {
     #expect(log.runs.count == 1)
   }
 
+  @Test func diagnosticsClipLongInputStrings() {
+    let longID = String(repeating: "r", count: 256 * 1024)
+    let rule = ReportingDescriptor(id: longID, shortDescription: Message(text: "s"))
+    let results = (0..<2_000).map { _ in
+      SARIFResult(ruleId: "x", ruleIndex: 0, level: .warning, message: Message(text: "m"))
+    }
+    let log = SARIFLog(
+      runs: [Run(tool: Tool(driver: ToolComponent(name: "t", rules: [rule])), results: results)])
+    let problems = log.validate()
+    #expect(problems.count == 2_000)
+    #expect(problems.allSatisfy { $0.utf8.count < 400 })
+  }
+
   @Test func decodeEnforcesMaxBytes() {
     let data = Data(#"{"version":"2.1.0","runs":[]}"#.utf8)
     #expect(throws: SARIFDecodingError.inputTooLarge(data.count)) {

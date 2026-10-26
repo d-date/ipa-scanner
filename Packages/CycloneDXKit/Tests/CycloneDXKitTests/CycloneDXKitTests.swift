@@ -181,6 +181,15 @@ private func sample() -> BOM {
     }
   }
 
+  @Test func diagnosticsClipLongInputStrings() {
+    let longRef = String(repeating: "r", count: 256 * 1024)
+    let deps = (0..<500).map { _ in Dependency(ref: longRef) }
+    let bom = BOM(dependencies: deps)
+    let problems = bom.validate()
+    #expect(!problems.isEmpty)
+    #expect(problems.allSatisfy { $0.utf8.count < 400 })
+  }
+
   @Test func validateCapsDiagnostics() {
     let bad = (0..<1500).map { _ in Component(type: .library, name: "") }
     let p = BOM(components: bad).validate()

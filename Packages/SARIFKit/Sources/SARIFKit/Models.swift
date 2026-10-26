@@ -358,14 +358,14 @@ public struct SARIFLog: Codable, Sendable, Hashable {
   public func validate() -> [String] {
     var problems: [String] = []
     if version != Self.sarifVersion {
-      problems.append("version must be \(Self.sarifVersion), got \"\(version)\"")
+      problems.append("version must be \(Self.sarifVersion), got \"\(Self.clip(version))\"")
     }
     if !Self.isValidURI(schema, requireScheme: true) {
-      problems.append("$schema: must be an absolute URI, got \"\(schema)\"")
+      problems.append("$schema: must be an absolute URI, got \"\(Self.clip(schema))\"")
     }
     func checkURI(_ uri: String?, _ at: String) {
       if let uri, !Self.isValidURIReference(uri) {
-        problems.append("\(at): invalid uri \"\(uri)\"")
+        problems.append("\(at): invalid uri \"\(Self.clip(uri))\"")
       }
     }
     func checkText(_ m: Message?, _ at: String) {
@@ -377,7 +377,7 @@ public struct SARIFLog: Codable, Sendable, Hashable {
       var seen = Set<String>()
       for (n, rule) in rules.enumerated() {
         if !seen.insert(rule.id).inserted {
-          problems.append("runs[\(r)]: duplicate rule id \"\(rule.id)\"")
+          problems.append("runs[\(r)]: duplicate rule id \"\(Self.clip(rule.id))\"")
         }
         let at = "runs[\(r)].tool.driver.rules[\(n)]"
         checkText(rule.shortDescription, "\(at).shortDescription")
@@ -386,7 +386,7 @@ public struct SARIFLog: Codable, Sendable, Hashable {
         checkURI(rule.helpUri, "\(at).helpUri")
       }
       for (key, loc) in run.originalUriBaseIds ?? [:] {
-        checkURI(loc.uri, "runs[\(r)].originalUriBaseIds[\"\(key)\"]")
+        checkURI(loc.uri, "runs[\(r)].originalUriBaseIds[\"\(Self.clip(key))\"]")
       }
       for (a, artifact) in (run.artifacts ?? []).enumerated() {
         checkURI(artifact.location?.uri, "runs[\(r)].artifacts[\(a)].location")
@@ -408,7 +408,8 @@ public struct SARIFLog: Codable, Sendable, Hashable {
             problems.append("\(at): ruleIndex \(idx) is out of range")
           } else if let id = result.ruleId, rules[idx].id != id {
             problems.append(
-              "\(at): ruleIndex \(idx) refers to \"\(rules[idx].id)\", not \"\(id)\"")
+              "\(at): ruleIndex \(idx) refers to \"\(Self.clip(rules[idx].id))\", not \"\(Self.clip(id))\""
+            )
           }
         }
         if result.message.text.isEmpty { problems.append("\(at): message.text must not be empty") }
@@ -422,6 +423,12 @@ public struct SARIFLog: Codable, Sendable, Hashable {
       }
     }
     return problems
+  }
+
+  /// Input-derived strings are clipped in diagnostics so that validating a hostile document
+  /// produces output linear in the number of problems, not in problems x string length.
+  static func clip(_ s: String, max: Int = 120) -> String {
+    s.utf8.count <= max ? s : String(s.prefix(max)) + "…(\(s.utf8.count) bytes)"
   }
 
   private static func regionProblems(_ r: Region) -> [String] {

@@ -39,6 +39,16 @@ import Testing
     #expect(slice.parseWarnings.contains { $0.contains("scan budget exhausted") })
   }
 
+  @Test func manyShortValidNamesStayWithinScanBudget() throws {
+    var img = TestImage()
+    // Distinct 7-byte names: a flat per-lookup charge would exhaust the budget long before
+    // the last import, which must still be visible.
+    img.symbols = (0..<20_000).map { (String(format: "_s%05d", $0), 0x0f) } + [("_strcpy", 0x01)]
+    let slice = try MachOFile(data: img.data()).slices[0]
+    #expect(slice.importedSymbols.contains("_strcpy"))
+    #expect(!slice.parseWarnings.contains { $0.contains("scan budget") })
+  }
+
   @Test func namesAreChargedBeforeDecoding() throws {
     var img = TestImage()
     img.symbols = (0..<20).map { ("_" + String(repeating: "A", count: 1000) + "\($0)", 0x01) }
