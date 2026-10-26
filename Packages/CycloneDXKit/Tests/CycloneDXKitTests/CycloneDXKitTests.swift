@@ -24,7 +24,8 @@ private func sample() -> BOM {
   let app = Component(type: .application, bomRef: "app", name: "Demo", version: "1.0")
   return BOM(
     metadata: Metadata(
-      tools: Tools(components: [Component(type: .application, name: "ipa-scanner")]), component: app
+      tools: Tools(components: [Component(type: .application, name: "example-scanner")]),
+      component: app
     ),
     components: [lib],
     dependencies: [

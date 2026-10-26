@@ -324,6 +324,20 @@ struct MachOSliceParser {
     let strings = try r.sub(stroff, strLen)
     var badNames = 0
     var budgetExceeded = false
+    // Failed or uncached lookups rescan up to 4 KiB each; bound the total scan work linearly in
+    // the string table so overlapping, unterminated references cannot burn CPU quadratically.
+    var scanBudget = strLen &* 4 &+ (16 << 20)
+    var scanExhausted = false
+    func scanName(_ strx: UInt64) -> Int? {
+      guard !scanExhausted, strx < strLen else { return nil }
+      let cost = min(strLen - strx, 4097)
+      guard cost <= scanBudget else {
+        scanExhausted = true
+        return nil
+      }
+      scanBudget -= cost
+      return strings.cStringLength(strx)
+    }
     var names: [UInt64: String] = [:]
     var out: [Symbol] = []
     // Let the array grow instead of trusting `nsyms`; pre-pay only a bounded, affordable chunk.
@@ -339,7 +353,7 @@ struct MachOSliceParser {
       var cacheIt = false
       if let cached = names[strx] {
         name = cached
-      } else if let n = strings.cStringLength(strx) {
+      } else if let n = scanName(strx) {
         // Decoded names are heap strings: count the bytes plus a header estimate.
         nameCost = n == 0 ? 0 : n + 32
         cacheIt = n > 0 && names.count < limits.maxCachedNames
@@ -367,6 +381,9 @@ struct MachOSliceParser {
         "LC_SYMTAB: \(badNames) symbol names outside the string table, unterminated or "
           + "longer than 4096 bytes left empty"
       )
+    }
+    if scanExhausted {
+      warnings.append("LC_SYMTAB: string scan budget exhausted; remaining names left empty")
     }
     if budgetExceeded {
       warnings.append(

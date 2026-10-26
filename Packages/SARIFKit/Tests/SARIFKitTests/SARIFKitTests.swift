@@ -23,7 +23,7 @@ private func sample() -> SARIFLog {
   return SARIFLog(runs: [
     Run(
       tool: Tool(
-        driver: ToolComponent(name: "ipa-scanner", semanticVersion: "0.1.0", rules: [rule])),
+        driver: ToolComponent(name: "example-scanner", semanticVersion: "0.1.0", rules: [rule])),
       results: [result],
       invocations: [Invocation(executionSuccessful: true, exitCode: 0)])
   ])
@@ -138,6 +138,18 @@ private func sample() -> SARIFLog {
     }
     let log = try SARIFLog.decode(data, allowUnsupportedMembers: true)
     #expect(log.runs[0].results[0].ruleId == "X")
+  }
+
+  // Regression: the lossless check once built a path string per array element, which made a
+  // long key over a large array quadratic.
+  @Test(.timeLimit(.minutes(1))) func losslessCheckIsLinearForLongKeysAndLargeArrays() throws {
+    let key = String(repeating: "k", count: 200_000)
+    let array = Array(repeating: "0", count: 200_000).joined(separator: ",")
+    let json =
+      #"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"properties":{""#
+      + key + #"":["# + array + "]}}]}"
+    let log = try SARIFLog.decode(Data(json.utf8))
+    #expect(log.runs.count == 1)
   }
 
   @Test func decodeEnforcesMaxBytes() {

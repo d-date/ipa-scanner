@@ -62,7 +62,7 @@ extension SARIFLog {
       let input = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
       let output = try JSONSerialization.jsonObject(
         with: log.jsonData(prettyPrinted: false), options: [.fragmentsAllowed])
-      if let path = firstMissingPath(input, in: output, at: "$") {
+      if let path = firstMissingPath(input, in: output) {
         throw SARIFDecodingError.unsupportedMember(path)
       }
     }
@@ -71,19 +71,43 @@ extension SARIFLog {
 }
 
 /// First JSON path present in `input` but absent from `output` (arrays compared by index).
-private func firstMissingPath(_ input: Any, in output: Any, at path: String) -> String? {
-  if let i = input as? [String: Any] {
-    guard let o = output as? [String: Any] else { return path }
-    for key in i.keys.sorted() where !(i[key] is NSNull) {
-      guard let ov = o[key] else { return "\(path).\(key)" }
-      if let p = firstMissingPath(i[key]!, in: ov, at: "\(path).\(key)") { return p }
-    }
-  } else if let i = input as? [Any] {
-    guard let o = output as? [Any] else { return path }
-    for (n, element) in i.enumerated() {
-      guard n < o.count else { return "\(path)[\(n)]" }
-      if let p = firstMissingPath(element, in: o[n], at: "\(path)[\(n)]") { return p }
+/// The path is kept as components and rendered only on a mismatch, so long keys in large
+/// arrays cannot make the check quadratic.
+private func firstMissingPath(_ input: Any, in output: Any) -> String? {
+  var path: [PathStep] = []
+  guard missing(input, in: output, &path) else { return nil }
+  return path.reduce("$") { acc, step in
+    switch step {
+    case .key(let k): acc + "." + k
+    case .index(let n): acc + "[\(n)]"
     }
   }
-  return nil
+}
+
+private enum PathStep {
+  case key(String)
+  case index(Int)
+}
+
+/// True when something in `input` is missing from `output`; `path` then points at it.
+private func missing(_ input: Any, in output: Any, _ path: inout [PathStep]) -> Bool {
+  if let i = input as? [String: Any] {
+    guard let o = output as? [String: Any] else { return true }
+    for key in i.keys.sorted() {
+      guard let iv = i[key], !(iv is NSNull) else { continue }
+      path.append(.key(key))
+      guard let ov = o[key] else { return true }
+      if missing(iv, in: ov, &path) { return true }
+      path.removeLast()
+    }
+  } else if let i = input as? [Any] {
+    guard let o = output as? [Any] else { return true }
+    for (n, element) in i.enumerated() {
+      path.append(.index(n))
+      guard n < o.count else { return true }
+      if missing(element, in: o[n], &path) { return true }
+      path.removeLast()
+    }
+  }
+  return false
 }

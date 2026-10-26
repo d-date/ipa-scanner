@@ -24,6 +24,21 @@ import Testing
     #expect(parsed.slices[2].parseWarnings.contains { $0.contains("shared by all slices") })
   }
 
+  @Test func unterminatedNameScansAreBudgeted() throws {
+    var img = TestImage()
+    img.zeroNameSymbols = 20_000
+    var d = img.data()
+    let symtab = try #require(try MachOFile(data: d).slices[0].loadCommands.first { $0.cmd == 2 })
+    let stroff = Int(u32LE(d, Int(symtab.offset) + 16))
+    let strsize = Int(u32LE(d, Int(symtab.offset) + 20))
+    // No NUL anywhere: every lookup would rescan up to 4 KiB without the scan budget.
+    d.replaceSubrange(stroff..<stroff + strsize, with: Data(repeating: 0x41, count: strsize))
+    let slice = try MachOFile(data: d).slices[0]
+    #expect(slice.symbols.count == 20_000)
+    #expect(slice.symbols.allSatisfy { $0.name.isEmpty })
+    #expect(slice.parseWarnings.contains { $0.contains("scan budget exhausted") })
+  }
+
   @Test func namesAreChargedBeforeDecoding() throws {
     var img = TestImage()
     img.symbols = (0..<20).map { ("_" + String(repeating: "A", count: 1000) + "\($0)", 0x01) }
