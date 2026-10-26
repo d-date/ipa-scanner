@@ -4,6 +4,10 @@ import ZipFixtures
 
 @testable import SafeUnzip
 
+#if canImport(Glibc)
+  import Glibc
+#endif
+
 private func tempURL(_ name: String = "t.zip") -> URL {
   let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
     "safeunzip-\(UUID().uuidString)")
@@ -110,15 +114,37 @@ private func stored(_ items: [(String, String)]) -> URL {
     #expect(try ok.read("zeros.bin").count == 20 << 20)
   }
 
-  @Test func lyingHeaderIsDetectedOnRead() throws {
+  @Test func lyingStoredSizeIsRejectedAtOpen() {
     let url = write(
       ZipFixture.storedZip([
         .init(path: "a.bin", data: Data(repeating: 7, count: 100), declaredUncompressedSize: 10)
       ]))
+    #expect(throws: SafeUnzipError.self) { try SafeArchive(url: url) }
+  }
+
+  @Test(arguments: [10, 200] as [UInt32])
+  func lyingDeflatedSizeIsDetectedOnReadAndExtract(declared: UInt32) throws {
+    let url = write(
+      ZipFixture.zip([
+        .init(
+          path: "a.bin", data: Data(repeating: 7, count: 100), declaredUncompressedSize: declared,
+          method: .deflated)
+      ]))
     let a = try SafeArchive(url: url)
-    #expect(a.entry(at: "a.bin")?.uncompressedSize == 10)
-    #expect(throws: SafeUnzipError.self) { try a.read("a.bin") }
-    #expect(throws: SafeUnzipError.self) { try a.extract(to: tempURL("out")) }
+    #expect(a.entry(at: "a.bin")?.uncompressedSize == UInt64(declared))
+    #expect(throws: SafeUnzipError.sizeMismatch("a.bin")) { try a.read("a.bin") }
+    let dest = tempURL("out")
+    #expect(throws: SafeUnzipError.sizeMismatch("a.bin")) { try a.extract(to: dest) }
+    #expect(!FileManager.default.fileExists(atPath: dest.path))
+  }
+
+  @Test func crcMismatchIsReportedOnReadAndExtract() throws {
+    let zip = ZipFixture.zip([.init(path: "a.txt", data: Data("hello".utf8), crc: 0x1234_5678)])
+    let a = try SafeArchive(url: write(zip))
+    #expect(throws: SafeUnzipError.crcMismatch("a.txt")) { try a.read("a.txt") }
+    let dest = tempURL("out")
+    #expect(throws: SafeUnzipError.crcMismatch("a.txt")) { try a.extract(to: dest) }
+    #expect(!FileManager.default.fileExists(atPath: dest.path))
   }
 
   @Test func rejectsTooManyEntries() {
@@ -136,27 +162,120 @@ private func stored(_ items: [(String, String)]) -> URL {
       try SafeArchive(url: write(good.prefix(good.count - 10)))
     }
     #expect(throws: SafeUnzipError.self) { try SafeArchive(url: tempURL("missing.zip")) }
-    // Corrupt the central directory signature so the iterator would silently stop.
+    // Corrupt the central directory signature.
     var bad = good
     let cd = bad.count - 22 - 46 - 1
     bad[cd] = 0
     #expect(throws: SafeUnzipError.self) { try SafeArchive(url: write(bad)) }
   }
 
-  @Test func extractRefusesNonEmptyDestination() throws {
+  @Test func extractRefusesExistingDestination() throws {
     let a = try SafeArchive(url: stored([("a.txt", "x")]))
     let dest = tempURL("out")
     try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
     try Data("keep".utf8).write(to: dest.appendingPathComponent("existing"))
-    #expect(throws: SafeUnzipError.destinationNotEmpty(dest.path)) { try a.extract(to: dest) }
+    #expect(throws: SafeUnzipError.destinationExists(dest.path)) { try a.extract(to: dest) }
     #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("existing").path))
+    // An empty directory is refused too: the destination must be created by `extract`.
+    let empty = tempURL("empty")
+    try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+    #expect(throws: SafeUnzipError.destinationExists(empty.path)) { try a.extract(to: empty) }
   }
 
-  @Test func extractRejectsCaseInsensitiveCollision() throws {
-    let a = try SafeArchive(url: stored([("A.txt", "1"), ("a.txt", "2")]))
-    let dest = tempURL("out")
-    #expect(throws: SafeUnzipError.unsafePath("a.txt")) { try a.extract(to: dest) }
-    #expect(!FileManager.default.fileExists(atPath: dest.path))
+  @Test func extractRefusesSymlinkDestination() throws {
+    let a = try SafeArchive(url: stored([("a.txt", "x")]))
+    let target = tempURL("target")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let link = tempURL("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    #expect(throws: SafeUnzipError.destinationExists(link.path)) { try a.extract(to: link) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+  }
+
+  @Test func extractFailureRemovesOnlyItsOwnOutput() throws {
+    let zip = ZipFixture.zip([
+      .init(path: "d/ok.txt", data: Data("fine".utf8)),
+      .init(path: "d/bad.txt", data: Data("bad".utf8), crc: 1),
+    ])
+    let a = try SafeArchive(url: write(zip))
+    let parent = tempURL("parent").deletingLastPathComponent()
+    let sibling = parent.appendingPathComponent("sibling")
+    try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+    try Data("mine".utf8).write(to: sibling.appendingPathComponent("file"))
+    #expect(throws: SafeUnzipError.crcMismatch("d/bad.txt")) {
+      try a.extract(to: parent.appendingPathComponent("out"))
+    }
+    #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("out").path))
+    #expect(FileManager.default.fileExists(atPath: sibling.appendingPathComponent("file").path))
+  }
+
+  // Finding 3: a parent replaced by a symlink after creation must not redirect writes.
+  @Test func extractionTreeIgnoresParentReplacedBySymlink() throws {
+    let base = tempURL("base").deletingLastPathComponent()
+    let dest = base.appendingPathComponent("dest")
+    let outside = base.appendingPathComponent("outside")
+    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+    let root = open(dest.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    defer { close(root) }
+    var tree = ExtractionTree(root: root)
+    try tree.createFile(["d", "first"]) { _ in }
+    let d = dest.appendingPathComponent("d")
+    try FileManager.default.removeItem(at: d)
+    try FileManager.default.createSymbolicLink(at: d, withDestinationURL: outside)
+    #expect(throws: SafeUnzipError.self) { try tree.createFile(["d", "evil"]) { _ in } }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+  }
+
+  // Finding 4: rollback removes only what the tree created.
+  @Test func rollbackKeepsForeignFiles() throws {
+    let dest = tempURL("dest")
+    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+    let root = open(dest.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    defer { close(root) }
+    var tree = ExtractionTree(root: root)
+    try tree.createFile(["a", "b", "mine"]) { _ in }
+    try Data("theirs".utf8).write(to: dest.appendingPathComponent("foreign"))
+    try Data("theirs".utf8).write(to: dest.appendingPathComponent("a/foreign"))
+    tree.rollback()
+    let fm = FileManager.default
+    #expect(fm.fileExists(atPath: dest.appendingPathComponent("foreign").path))
+    #expect(fm.fileExists(atPath: dest.appendingPathComponent("a/foreign").path))
+    #expect(!fm.fileExists(atPath: dest.appendingPathComponent("a/b").path))
+  }
+
+  // Finding 5: collisions are rejected when opening, so read and extract agree.
+  @Test(
+    arguments: [
+      [("A/x", "1"), ("a/y", "2")],
+      [("A", "1"), ("a/b", "2")],
+      [("a", "1"), ("a/b", "2")],
+      [("a/b", "2"), ("a", "1")],
+      [("A.txt", "1"), ("a.txt", "2")],
+      [("caf\u{E9}", "1"), ("cafe\u{301}", "2")],
+      [("D/", ""), ("d/", "")],
+    ] as [[(String, String)]])
+  func rejectsNamespaceCollisions(_ items: [(String, String)]) {
+    #expect(throws: SafeUnzipError.self) { try SafeArchive(url: stored(items)) }
+  }
+
+  @Test func acceptsSharedImplicitParentsAndExplicitDirectories() throws {
+    let a = try SafeArchive(url: stored([("a/b/c", "1"), ("a/b/", ""), ("a/d", "2")]))
+    #expect(a.entries.count == 3)
+  }
+
+  // Finding 7: implicit parents count against maxEntries.
+  @Test func implicitParentsCountAgainstMaxEntries() {
+    let deep = (0..<40).map { i in
+      (
+        ([String](repeating: "d\(i)", count: 1) + (0..<9).map { "s\($0)" }).joined(separator: "/")
+          + "/f", "x"
+      )
+    }
+    let limits = ExtractionLimits(maxEntries: 100)
+    #expect(deep.count < limits.maxEntries)
+    #expect(throws: SafeUnzipError.self) { try SafeArchive(url: stored(deep), limits: limits) }
+    #expect(throws: Never.self) { try SafeArchive(url: stored(deep)) }
   }
 
   @Test func extractWritesFilesWithRestrictedPermissions() throws {
@@ -190,7 +309,14 @@ private func stored(_ items: [(String, String)]) -> URL {
   }
 
   @Test func concurrentReadsAreSafe() async throws {
-    let a = try SafeArchive(url: stored((0..<20).map { ("f\($0)", "content-\($0)") }))
+    let a = try SafeArchive(
+      url: write(
+        ZipFixture.zip(
+          (0..<20).map {
+            .init(
+              path: "f\($0)", data: Data("content-\($0)".utf8),
+              method: $0 % 2 == 0 ? .deflated : .stored)
+          })))
     try await withThrowingTaskGroup(of: Bool.self) { group in
       for i in 0..<200 {
         group.addTask { try a.read("f\(i % 20)") == Data("content-\(i % 20)".utf8) }

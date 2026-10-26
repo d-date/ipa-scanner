@@ -1,254 +1,278 @@
 import Foundation
-import ZIPFoundation
 
 #if canImport(Glibc)
   import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
-private let ratioMinSize: UInt64 = 1 << 20
+/// Entries at or below this declared size are exempt from the compression-ratio check
+/// (tiny entries legitimately compress very well).
+private let ratioCheckThreshold: UInt64 = 1 << 20
+/// Permissions for extracted directories and files.
+private let extractedDirectoryMode: mode_t = 0o700
+private let extractedFileMode: mode_t = 0o600
 
-public final class SafeArchive: @unchecked Sendable {
-  /// Files and directories only; symlinks are listed in `skippedSymlinks`.
+/// A ZIP archive whose whole structure has been validated at open time.
+///
+/// Opening parses the (ZIP64) end record, the complete central directory and every local header,
+/// and throws a ``SafeUnzipError`` for unsafe or colliding paths, limit violations, inconsistent
+/// headers, overlapping data and unsupported features. ``read(_:maxBytes:)`` and
+/// ``extract(to:)`` additionally enforce the declared size, the limits and the central-directory
+/// CRC-32 against the ACTUAL decompressed bytes. Symlink entries are never followed or created.
+///
+/// Instances are immutable and safe to share across threads: every read uses its own `pread`
+/// calls and decompression state, so concurrent reads and extractions run independently.
+public final class SafeArchive: Sendable {
+  /// Files and directories in archive order; symlinks are listed in ``skippedSymlinks``.
   public let entries: [ArchiveEntry]
+  /// Normalized paths of symlink entries, which are never exposed, read or extracted.
   public let skippedSymlinks: [String]
   public let limits: ExtractionLimits
 
-  // ZIPFoundation's Archive owns a shared FILE*, so every access goes through the lock.
-  private let lock = NSLock()
-  private let archive: Archive
-  private let zipEntries: [String: Entry]
-  private let byPath: [String: ArchiveEntry]
+  private let file: FileSource
+  private let records: [String: Record]
 
+  private struct Record {
+    var entry: ArchiveEntry
+    var central: CentralRecord
+    var dataStart: UInt64
+  }
+
+  /// Opens and validates the archive at `url`.
   public init(url: URL, limits: ExtractionLimits = .default) throws {
     self.limits = limits
-    let archive: Archive
-    do {
-      archive = try Archive(url: url, accessMode: .read)
-    } catch {
-      throw SafeUnzipError.openFailed("\(error)")
-    }
-    self.archive = archive
+    let file = try FileSource(url: url)
+    self.file = file
 
-    let declaredCount = Self.declaredEntryCount(url: url)
-    var entries: [ArchiveEntry] = []
-    var symlinks: [String] = []
-    var zipEntries: [String: Entry] = [:]
+    let location = try ZipParser.locateCentralDirectory(file)
+    let central = try ZipParser.readCentralDirectory(file, location, limits: limits)
+
+    // Per-entry and cumulative limits, duplicates.
     var seen = Set<String>()
     var total: UInt64 = 0
-    var count = 0
-
-    for zipEntry in archive {
-      count += 1
-      if count > limits.maxEntries { throw SafeUnzipError.tooManyEntries(count) }
-      let path = try Self.normalize(zipEntry.path, limits: limits)
-      guard seen.insert(path).inserted else { throw SafeUnzipError.duplicatePath(path) }
-
-      let size = zipEntry.uncompressedSize
-      let csize = zipEntry.compressedSize
-      if size > limits.maxEntryBytes { throw SafeUnzipError.entryTooLarge(path, size) }
-      if size > ratioMinSize, csize == 0 || size / csize > limits.maxCompressionRatio {
-        throw SafeUnzipError.compressionRatioExceeded(path)
+    for record in central {
+      guard seen.insert(record.path).inserted else {
+        throw SafeUnzipError.duplicatePath(record.path)
       }
+      let size = record.uncompressedSize
+      if size > limits.maxEntryBytes { throw SafeUnzipError.entryTooLarge(record.path, size) }
       total &+= size
       if total < size || total > limits.maxTotalUncompressedBytes {
         throw SafeUnzipError.totalSizeExceeded(total)
       }
+    }
+    try ZipNamespace.validate(central.map { ($0.path, $0.isDirectory) }, limits: limits)
 
-      switch zipEntry.type {
-      case .symlink:
-        symlinks.append(path)
-      case .file, .directory:
-        let kind: ArchiveEntry.Kind = zipEntry.type == .file ? .file : .directory
-        entries.append(
-          ArchiveEntry(
-            path: path, kind: kind, uncompressedSize: size, compressedSize: csize,
-            crc32: zipEntry.checksum))
-        zipEntries[path] = zipEntry
+    // Local headers and data ranges; ranges must be disjoint so each compressed byte is
+    // accounted to one entry only.
+    var ranges: [Range<UInt64>] = []
+    var starts: [UInt64] = []
+    for record in central {
+      let range = try ZipParser.validateLocalHeader(file, record, cdStart: location.offset)
+      ranges.append(range)
+      starts.append(range.upperBound - record.compressedSize)
+    }
+    try ZipParser.rejectOverlaps(ranges)
+    for record in central where record.uncompressedSize > ratioCheckThreshold {
+      let compressed = record.compressedSize
+      if compressed == 0 || record.uncompressedSize / compressed > limits.maxCompressionRatio {
+        throw SafeUnzipError.compressionRatioExceeded(record.path)
       }
     }
-    // ZIPFoundation's iterator stops silently on a malformed record; surface that as an error.
-    if let declaredCount, declaredCount != count {
-      throw SafeUnzipError.openFailed(
-        "central directory declares \(declaredCount) entries but \(count) were readable")
+
+    var entries: [ArchiveEntry] = []
+    var symlinks: [String] = []
+    var records: [String: Record] = [:]
+    for (record, dataStart) in zip(central, starts) {
+      if record.isSymlink {
+        symlinks.append(record.path)
+        continue
+      }
+      let entry = ArchiveEntry(
+        path: record.path, kind: record.isDirectory ? .directory : .file,
+        uncompressedSize: record.uncompressedSize, compressedSize: record.compressedSize,
+        crc32: record.crc32)
+      entries.append(entry)
+      records[record.path] = Record(entry: entry, central: record, dataStart: dataStart)
     }
     self.entries = entries
     self.skippedSymlinks = symlinks
-    self.zipEntries = zipEntries
-    self.byPath = Dictionary(uniqueKeysWithValues: entries.map { ($0.path, $0) })
+    self.records = records
   }
 
-  public func entry(at path: String) -> ArchiveEntry? { byPath[path] }
+  /// The entry at a normalized path (as in ``ArchiveEntry/path``), or nil.
+  public func entry(at path: String) -> ArchiveEntry? { records[path]?.entry }
 
+  /// Decompresses a file entry into memory.
+  ///
+  /// Never produces more than `min(maxBytes, limits.maxEntryBytes)` bytes and aborts as soon as
+  /// the actual size exceeds the declared size. Verifies the central-directory CRC-32.
+  /// - Throws: ``SafeUnzipError/entryNotFound(_:)``, ``SafeUnzipError/notAFile(_:)``,
+  ///   ``SafeUnzipError/entryTooLarge(_:_:)``, ``SafeUnzipError/sizeMismatch(_:)``,
+  ///   ``SafeUnzipError/crcMismatch(_:)``, ``SafeUnzipError/malformed(_:)`` or
+  ///   ``SafeUnzipError/ioError(_:)``.
   public func read(_ path: String, maxBytes: UInt64? = nil) throws -> Data {
-    guard let meta = byPath[path], let zipEntry = zipEntries[path] else {
-      throw SafeUnzipError.entryNotFound(path)
-    }
-    guard meta.kind == .file else { throw SafeUnzipError.notAFile(path) }
-    let userCap = min(maxBytes ?? .max, limits.maxEntryBytes)
+    guard let record = records[path] else { throw SafeUnzipError.entryNotFound(path) }
+    guard record.entry.kind == .file else { throw SafeUnzipError.notAFile(path) }
+    let cap = min(maxBytes ?? .max, limits.maxEntryBytes)
+    let declared = record.entry.uncompressedSize
+    if declared > cap { throw SafeUnzipError.entryTooLarge(path, declared) }
     var out = Data()
-    try stream(zipEntry, path: path, declared: meta.uncompressedSize, userCap: userCap) {
-      out.append($0)
+    out.reserveCapacity(Int(min(declared, 1 << 20)))
+    try Decompressor.stream(file, record.central, dataStart: record.dataStart, cap: cap) {
+      out.append(contentsOf: $0)
     }
     return out
   }
 
+  /// Extracts every file and directory into a NEW directory `directory`.
+  ///
+  /// `directory` must not exist (``SafeUnzipError/destinationExists(_:)``) and its parent must;
+  /// `extract` creates it with mode `0700`. Its ancestors are caller-chosen and trusted: they are
+  /// resolved by the operating system as usual. Everything below is created relative to
+  /// directory file descriptors (`mkdirat`, `openat` with `O_NOFOLLOW`; files with
+  /// `O_CREAT|O_EXCL`, mode `0600`), so no symlink planted during extraction can redirect writes
+  /// outside the destination. Writing stops when the actual bytes exceed
+  /// ``ExtractionLimits/maxTotalUncompressedBytes``. On failure exactly the items this call
+  /// created are removed, followed by the destination itself.
   public func extract(to directory: URL) throws {
-    let fm = FileManager.default
-    var isDir: ObjCBool = false
-    let existed = fm.fileExists(atPath: directory.path, isDirectory: &isDir)
-    if existed {
-      guard isDir.boolValue, (try? fm.contentsOfDirectory(atPath: directory.path))?.isEmpty == true
-      else {
-        throw SafeUnzipError.destinationNotEmpty(directory.path)
-      }
+    let destination = directory.path
+    guard mkdir(destination, extractedDirectoryMode) == 0 else {
+      if errno == EEXIST { throw SafeUnzipError.destinationExists(destination) }
+      throw SafeUnzipError.ioError(
+        "cannot create \(destination): \(String(cString: strerror(errno)))")
     }
+    let root = open(destination, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard root >= 0 else {
+      rmdir(destination)
+      throw SafeUnzipError.ioError("cannot open \(destination)")
+    }
+    var tree = ExtractionTree(root: root)
     do {
-      try fm.createDirectory(
-        at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try extractContents(to: directory)
-    } catch {
-      // Do not leave partial output of a rejected archive behind.
-      if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
-        for name in names {
-          try? fm.removeItem(atPath: directory.appendingPathComponent(name).path)
+      var written: UInt64 = 0
+      for entry in entries {
+        let components = entry.path.split(separator: "/").map(String.init)
+        switch entry.kind {
+        case .directory:
+          try tree.withDirectory(components) { _ in }
+        case .file:
+          written += try writeFile(entry, components: components, tree: &tree, written: written)
         }
       }
-      if !existed { try? fm.removeItem(at: directory) }
+    } catch {
+      tree.rollback()
+      close(root)
+      rmdir(destination)  // only succeeds while empty, i.e. when it holds nothing but our items
       throw error
     }
+    close(root)
   }
 
-  // MARK: - Private
-
-  private func extractContents(to directory: URL) throws {
-    let fm = FileManager.default
-    let root = directory.resolvingSymlinksInPath().standardizedFileURL.path
-    var lowered = Set<String>()
-    var written: UInt64 = 0
-
-    for meta in entries {
-      // APFS/HFS+ ignore case and Unicode normalization, so compare in that folded form.
-      guard lowered.insert(meta.path.precomposedStringWithCanonicalMapping.lowercased()).inserted
-      else {
-        throw SafeUnzipError.unsafePath(meta.path)
-      }
-      let target = try safeTarget(root: root, path: meta.path)
-      switch meta.kind {
-      case .directory:
-        try mkdir(target)
-      case .file:
-        try mkdir((target as NSString).deletingLastPathComponent)
-        // O_EXCL|O_NOFOLLOW: never write through a symlink or into a file that appeared after validation.
-        let fd = open(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw SafeUnzipError.ioError("cannot create \(meta.path)") }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        let budget = limits.maxTotalUncompressedBytes - written
-        var n: UInt64 = 0
-        try stream(
-          zipEntries[meta.path]!, path: meta.path, declared: meta.uncompressedSize,
-          userCap: limits.maxEntryBytes
-        ) {
-          chunk in
-          n += UInt64(chunk.count)
-          if n > budget { throw SafeUnzipError.totalSizeExceeded(written + n) }
-          try handle.write(contentsOf: chunk)
-        }
-        written += n
-      case .symlink:
-        break
+  private func writeFile(
+    _ entry: ArchiveEntry, components: [String], tree: inout ExtractionTree, written: UInt64
+  ) throws -> UInt64 {
+    guard let record = records[entry.path], let name = components.last else {
+      throw SafeUnzipError.entryNotFound(entry.path)
+    }
+    let budget = limits.maxTotalUncompressedBytes - written
+    var count: UInt64 = 0
+    try tree.createFile(components) { fd in
+      try Decompressor.stream(
+        file, record.central, dataStart: record.dataStart, cap: limits.maxEntryBytes
+      ) { chunk in
+        count += UInt64(chunk.count)
+        if count > budget { throw SafeUnzipError.totalSizeExceeded(written + count) }
+        try writeAll(fd, chunk, name: name)
       }
     }
+    return count
+  }
+}
+
+private func writeAll(_ fd: Int32, _ chunk: UnsafeRawBufferPointer, name: String) throws {
+  var done = 0
+  while done < chunk.count {
+    let n = write(fd, chunk.baseAddress! + done, chunk.count - done)
+    if n < 0 {
+      if errno == EINTR { continue }
+      throw SafeUnzipError.ioError("cannot write \(name): \(String(cString: strerror(errno)))")
+    }
+    done += n
+  }
+}
+
+/// Directory tree under a destination root, manipulated only through directory descriptors.
+/// Remembers every item it created so a failure removes exactly those.
+struct ExtractionTree {
+  let root: Int32
+  private var created: [(components: [String], isDirectory: Bool)] = []
+  private var createdDirectories = Set<String>()
+
+  init(root: Int32) { self.root = root }
+
+  private static func failure(_ what: String) -> SafeUnzipError {
+    SafeUnzipError.ioError("\(what): \(String(cString: strerror(errno)))")
   }
 
-  private func mkdir(_ path: String) throws {
-    do {
-      try FileManager.default.createDirectory(
-        atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    } catch { throw SafeUnzipError.ioError("\(error)") }
-  }
-
-  /// Joins `path` onto `root`; rejects it if any existing component is a symlink or the result escapes `root`.
-  private func safeTarget(root: String, path: String) throws -> String {
+  /// Creates (if needed) and opens each directory of `components`, handing the last to `body`.
+  mutating func withDirectory<T>(_ components: [String], _ body: (Int32) throws -> T) throws -> T {
     var current = root
-    for component in path.split(separator: "/") {
-      current += "/" + component
-      let type =
-        try? FileManager.default.attributesOfItem(atPath: current)[.type] as? FileAttributeType
-      if type == .typeSymbolicLink { throw SafeUnzipError.unsafePath(path) }
-    }
-    guard current.hasPrefix(root + "/") else { throw SafeUnzipError.unsafePath(path) }
-    return current
-  }
-
-  /// Streams an entry and aborts as soon as the ACTUAL bytes exceed the declared size or `userCap`.
-  private func stream(
-    _ zipEntry: Entry, path: String, declared: UInt64, userCap: UInt64,
-    consumer: (Data) throws -> Void
-  ) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    var total: UInt64 = 0
-    let crc: UInt32
-    do {
-      // ZIPFoundation only verifies CRC32 in its file-extraction helper, so compare it here.
-      crc = try archive.extract(zipEntry) { chunk in
-        total += UInt64(chunk.count)
-        if total > declared { throw SafeUnzipError.sizeMismatch(path) }
-        if total > userCap { throw SafeUnzipError.entryTooLarge(path, total) }
-        try consumer(chunk)
+    var key = ""
+    defer { if current != root { close(current) } }
+    for component in components {
+      key += "/" + component
+      if !createdDirectories.contains(key) {
+        guard mkdirat(current, component, extractedDirectoryMode) == 0 else {
+          throw Self.failure("cannot create directory \(key)")
+        }
+        created.append((Array(key.split(separator: "/").map(String.init)), true))
+        createdDirectories.insert(key)
       }
-    } catch let error as SafeUnzipError {
-      throw error
-    } catch {
-      throw SafeUnzipError.ioError("\(error)")
+      let next = openat(current, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
+      guard next >= 0 else { throw Self.failure("cannot open directory \(key)") }
+      if current != root { close(current) }
+      current = next
     }
-    if total != declared { throw SafeUnzipError.sizeMismatch(path) }
-    if crc != zipEntry.checksum { throw SafeUnzipError.ioError("CRC32 mismatch: \(path)") }
+    return try body(current)
   }
 
-  private static func normalize(_ raw: String, limits: ExtractionLimits) throws -> String {
-    let fail = SafeUnzipError.unsafePath(raw)
-    if raw.isEmpty || raw.hasPrefix("/") || raw.contains("\\")
-      || raw.utf8.count > limits.maxPathLength
-    {
-      throw fail
-    }
-    if raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { throw fail }
-    var parts = raw.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-    if parts.last == "" { parts.removeLast() }  // directory entries end with one "/"
-    if parts.contains(where: { $0.isEmpty || $0 == ".." }) { throw fail }
-    parts.removeAll { $0 == "." }
-    if parts.isEmpty || parts.count > limits.maxPathDepth { throw fail }
-    let first = Array(parts[0].utf8)
-    if first.count >= 2, first[1] == 0x3A,
-      (0x41...0x5A).contains(first[0]) || (0x61...0x7A).contains(first[0])
-    {
-      throw fail  // Windows drive prefix
-    }
-    return parts.joined(separator: "/")
-  }
-
-  /// Reads the entry count from the EOCD record; nil for ZIP64 or when it cannot be found.
-  private static func declaredEntryCount(url: URL) -> Int? {
-    guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
-    defer { try? h.close() }
-    guard let end = try? h.seekToEnd(), end >= 22 else { return nil }
-    let window = min(end, 22 + 65535)
-    guard (try? h.seek(toOffset: end - window)) != nil,
-      let tail = try? h.read(upToCount: Int(window))
-    else {
-      return nil
-    }
-    let b = [UInt8](tail)
-    var i = b.count - 22
-    while i >= 0 {
-      if b[i] == 0x50, b[i + 1] == 0x4b, b[i + 2] == 0x05, b[i + 3] == 0x06 {
-        let n = Int(b[i + 10]) | Int(b[i + 11]) << 8
-        return n == 0xFFFF ? nil : n
+  /// Creates a new regular file at `components` and hands its descriptor to `body`.
+  mutating func createFile(_ components: [String], _ body: (Int32) throws -> Void) throws {
+    let parents = Array(components.dropLast())
+    guard let name = components.last else { return }
+    let fd: Int32 = try withDirectory(parents) { parent in
+      let fd = openat(
+        parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, extractedFileMode)
+      guard fd >= 0 else {
+        throw Self.failure("cannot create \(components.joined(separator: "/"))")
       }
-      i -= 1
+      return fd
     }
-    return nil
+    created.append((components, false))
+    defer { close(fd) }
+    try body(fd)
+  }
+
+  /// Removes everything created, newest first, ignoring errors (never follows symlinks).
+  mutating func rollback() {
+    for item in created.reversed() {
+      guard let name = item.components.last else { continue }
+      var dir = root
+      var ok = true
+      for component in item.components.dropLast() {
+        let next = openat(dir, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
+        if dir != root { close(dir) }
+        guard next >= 0 else {
+          ok = false
+          break
+        }
+        dir = next
+      }
+      if ok { unlinkat(dir, name, item.isDirectory ? AT_REMOVEDIR : 0) }
+      if ok, dir != root { close(dir) }
+    }
+    created.removeAll()
+    createdDirectories.removeAll()
   }
 }

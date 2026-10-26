@@ -8,15 +8,12 @@ let package = Package(
     .library(name: "SafeUnzip", targets: ["SafeUnzip"]),
     .library(name: "ZipFixtures", targets: ["ZipFixtures"]),
   ],
-  dependencies: [
-    .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.20")
-  ],
   targets: [
-    .target(
-      name: "SafeUnzip", dependencies: [.product(name: "ZIPFoundation", package: "ZIPFoundation")]),
-    .target(
-      name: "ZipFixtures", dependencies: [.product(name: "ZIPFoundation", package: "ZIPFoundation")]
-    ),
+    .systemLibrary(
+      name: "CZlib", path: "Sources/CZlib",
+      providers: [.apt(["zlib1g-dev"]), .brew(["zlib"])]),
+    .target(name: "SafeUnzip", dependencies: ["CZlib"]),
+    .target(name: "ZipFixtures", dependencies: ["CZlib"]),
     .testTarget(name: "SafeUnzipTests", dependencies: ["SafeUnzip", "ZipFixtures"]),
   ],
   swiftLanguageModes: [.v6]
