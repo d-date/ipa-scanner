@@ -1,5 +1,5 @@
 {
-  "originHash" : "38281ef66da22b1cc168d4c18e28a631d638a060101d779e249a98fb90806d7c",
+  "originHash" : "164a13dfc2c73d55e482e980911bf72a20aa9e56cb7c6f516e47fc448b99607d",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -26,6 +26,42 @@
       "state" : {
         "revision" : "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
         "version" : "3.15.1"
+      }
+    },
+    {
+      "identity" : "swift-cyclonedx",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/d-date/swift-cyclonedx.git",
+      "state" : {
+        "revision" : "41b903acd6303221d589af4c54be2c65211e9356",
+        "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "swift-macho-inspector",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/d-date/swift-macho-inspector.git",
+      "state" : {
+        "revision" : "460956c2e70a4e768c4e61b1af7b5a83e949ad58",
+        "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "swift-safe-unzip",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/d-date/swift-safe-unzip.git",
+      "state" : {
+        "revision" : "69b55784a55d795f643b1147448254711681fbe2",
+        "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "swift-sarif",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/d-date/swift-sarif.git",
+      "state" : {
+        "revision" : "f2e24ce0392d762c189bc5092e11f23fdb96208e",
+        "version" : "0.1.0"
       }
     }
   ],

@@ -65,20 +65,25 @@ ZIP slip, absolute and backslash paths, NUL bytes, duplicate paths (plus case/Un
 ```
 Sources/IPAScannerCore/     models, pipeline, plugins, reports, ipatool acquisition
 Sources/ipa-scanner/        CLI
-Packages/MachOInspector/    Mach-O / FAT / code-signature parser (+ MachOFixtures for tests)
-Packages/SafeUnzip/         hardened ZIP reader (+ ZipFixtures for tests)
-Packages/SARIFKit/          SARIF 2.1.0 models
-Packages/CycloneDXKit/      CycloneDX 1.6 models
 ```
 
-The four `Packages/*` are self-contained (own `Package.swift`, README, MIT LICENSE) and are candidates for publishing as separate open-source packages. Scanning rules, secret patterns and acquisition logic stay in this private repository.
+The generic parsers are published as separate MIT-licensed packages and consumed via SwiftPM.
+Scanning rules, secret patterns and acquisition logic stay in this private repository.
+
+| Package | Purpose |
+| --- | --- |
+| [swift-macho-inspector](https://github.com/d-date/swift-macho-inspector) | Mach-O / FAT / code-signature parser (+ `MachOFixtures` for tests) |
+| [swift-safe-unzip](https://github.com/d-date/swift-safe-unzip) | Hardened ZIP reader and extractor on system zlib (+ `ZipFixtures` for tests) |
+| [swift-sarif](https://github.com/d-date/swift-sarif) | SARIF 2.1.0 models with strict decoding |
+| [swift-cyclonedx](https://github.com/d-date/swift-cyclonedx) | CycloneDX 1.6 models with strict decoding |
+
+On Linux, building requires the zlib headers (`zlib1g-dev`; the `swift:*` Docker images include them).
 
 ## Development
 
 ```sh
 swift test                                                   # scanner (macOS or Linux)
-for p in Packages/*/; do swift test --package-path "$p"; done
-swift format lint --strict -r Package.swift Sources Tests Packages
+swift format lint --strict -r Package.swift Sources Tests
 IPA_SCANNER_SAMPLE_OUT=/tmp/sample swift test --filter Sample && scripts/validate-reports.sh /tmp/sample
 ```
 

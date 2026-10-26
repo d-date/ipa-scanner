@@ -18,7 +18,7 @@ jobs:
     container: swift:6.4-noble
     steps:
       - uses: actions/checkout@v7
-      - run: swift format lint --strict --recursive --parallel Package.swift Sources Tests Packages
+      - run: swift format lint --strict --recursive --parallel Package.swift Sources Tests
 
   test:
     runs-on: ubuntu-latest
@@ -32,21 +32,12 @@ jobs:
       # Hash before building: the cache post step re-evaluates the key, and globbing a
       # populated .build fails.
       - id: cache-key
-        run: echo "hash=${{ hashFiles('Package.resolved', 'Package.swift', 'Packages/*/Package.swift') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('Package.resolved', 'Package.swift') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
-          path: |
-            .build
-            Packages/*/.build
+          path: .build
           key: swiftpm-${{ matrix.swift }}-${{ steps.cache-key.outputs.hash }}
           restore-keys: swiftpm-${{ matrix.swift }}-
-      - name: Library packages
-        run: |
-          for pkg in Packages/*/; do
-            echo "::group::$pkg"
-            swift test --package-path "$pkg"
-            echo "::endgroup::"
-          done
       - name: Scanner tests with coverage
         run: swift test --enable-code-coverage
       - name: Coverage summary

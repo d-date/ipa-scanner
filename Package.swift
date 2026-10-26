@@ -8,10 +8,10 @@ let package = Package(
     .executable(name: "ipa-scanner", targets: ["ipa-scanner"])
   ],
   dependencies: [
-    .package(path: "Packages/MachOInspector"),
-    .package(path: "Packages/SafeUnzip"),
-    .package(path: "Packages/SARIFKit"),
-    .package(path: "Packages/CycloneDXKit"),
+    .package(url: "https://github.com/d-date/swift-macho-inspector.git", from: "0.1.0"),
+    .package(url: "https://github.com/d-date/swift-safe-unzip.git", from: "0.1.0"),
+    .package(url: "https://github.com/d-date/swift-sarif.git", from: "0.1.0"),
+    .package(url: "https://github.com/d-date/swift-cyclonedx.git", from: "0.1.0"),
     .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
     .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
   ],
@@ -19,10 +19,10 @@ let package = Package(
     .target(
       name: "IPAScannerCore",
       dependencies: [
-        "MachOInspector",
-        "SafeUnzip",
-        "SARIFKit",
-        "CycloneDXKit",
+        .product(name: "MachOInspector", package: "swift-macho-inspector"),
+        .product(name: "SafeUnzip", package: "swift-safe-unzip"),
+        .product(name: "SARIFKit", package: "swift-sarif"),
+        .product(name: "CycloneDXKit", package: "swift-cyclonedx"),
         .product(name: "Crypto", package: "swift-crypto"),
       ]
     ),
@@ -37,8 +37,8 @@ let package = Package(
       name: "IPAScannerCoreTests",
       dependencies: [
         "IPAScannerCore",
-        .product(name: "ZipFixtures", package: "SafeUnzip"),
-        .product(name: "MachOFixtures", package: "MachOInspector"),
+        .product(name: "ZipFixtures", package: "swift-safe-unzip"),
+        .product(name: "MachOFixtures", package: "swift-macho-inspector"),
       ]
     ),
   ]

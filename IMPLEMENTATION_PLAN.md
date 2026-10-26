@@ -23,15 +23,15 @@ This repository re-implements it in Swift. The Python code is the behavioural re
 Package.swift                 # private: ipa-scanner executable + IPAScannerCore
 Sources/IPAScannerCore/        # models, ScanContext, pipeline, plugins, reports, acquisition
 Sources/ipa-scanner/           # CLI (swift-argument-parser)
-Packages/MachOInspector/       # OSS candidate: bounds-checked Mach-O/FAT/code-signature parser
-Packages/SafeUnzip/            # OSS candidate: ZIP reading with slip/bomb/symlink protection
-Packages/SARIFKit/             # OSS candidate: SARIF 2.1.0 Codable models
-Packages/CycloneDXKit/         # OSS candidate: CycloneDX 1.6 Codable models
+github.com/d-date/swift-macho-inspector   # public: bounds-checked Mach-O/FAT/code-signature parser
+github.com/d-date/swift-safe-unzip        # public: hardened ZIP reader (own parser + system zlib)
+github.com/d-date/swift-sarif             # public: SARIF 2.1.0 models
+github.com/d-date/swift-cyclonedx         # public: CycloneDX 1.6 models
 ```
 
 OSS split criterion: only generic, security-neutral or defensive utilities (parsers, safe extraction, report formats).
 Kept private: scanning rules, secret patterns, FairPlay/ipatool integration, MASVS mapping.
-Each package already has its own `Package.swift`, README and LICENSE so it can be moved to its own repository unchanged.
+The four libraries were published on 2026-10-26 as 0.1.0 after repeated Codex security review rounds (until no high or critical findings remained) (findings and fixes are in the private history before the `Packages/` removal).
 
 Pure Swift parsing means Linux and macOS have the **same** analysis coverage; no `otool`/`nm`/`codesign` dependency.
 Cryptographic verification of the code signature (CMS) and provisioning profile is **not** performed on any platform and is reported as `not_tested`.
