@@ -429,9 +429,10 @@ public struct SARIFLog: Codable, Sendable, Hashable {
   /// marks. Input-derived strings are clipped in diagnostics so that validating a hostile document
   /// produces output linear in the number of problems, not in problems x string length.
   static func clip(_ s: String, max: Int = 120) -> String {
-    s.unicodeScalars.count <= max
-      ? s
-      : String(String.UnicodeScalarView(s.unicodeScalars.prefix(max))) + "…(\(s.utf8.count) bytes)"
+    // Inspect at most max + 1 scalars so clipping stays O(max) however long the input is.
+    let head = s.unicodeScalars.prefix(max + 1)
+    guard head.count > max else { return s }
+    return String(String.UnicodeScalarView(head.prefix(max))) + "…(\(s.utf8.count) bytes)"
   }
 
   private static func regionProblems(_ r: Region) -> [String] {

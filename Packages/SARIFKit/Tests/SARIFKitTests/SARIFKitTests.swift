@@ -152,6 +152,17 @@ private func sample() -> SARIFLog {
     #expect(log.runs.count == 1)
   }
 
+  @Test(.timeLimit(.minutes(1))) func clippingIsIndependentOfInputLength() {
+    let rule = ReportingDescriptor(
+      id: String(repeating: "r", count: 1_000_000), shortDescription: Message(text: "s"))
+    let results = (0..<20_000).map { _ in
+      SARIFResult(ruleId: "x", ruleIndex: 0, level: .warning, message: Message(text: "m"))
+    }
+    let log = SARIFLog(
+      runs: [Run(tool: Tool(driver: ToolComponent(name: "t", rules: [rule])), results: results)])
+    #expect(log.validate().count == 20_000)
+  }
+
   @Test func diagnosticsClipCombiningMarkStrings() {
     let id = "r" + String(repeating: "\u{0301}", count: 100_000)
     let rule = ReportingDescriptor(id: id, shortDescription: Message(text: "s"))
