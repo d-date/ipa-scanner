@@ -331,13 +331,135 @@ public struct SecretsPlugin: ScannerPlugin {
     }
     if cursor < data.count { regions.append(cursor..<data.count) }
 
+    data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      let runs = Self.printableRuns(raw, regions: regions)
+      guard !runs.isEmpty else { return }
+      let hitsByRule = Self.anchorIndex.runsContainingAnchors(raw, runs: runs)
+      for (r, rule) in SecretRules.all.enumerated() where !hitsByRule[r].isEmpty {
+        scanRuns(
+          Self.withContext(hitsByRule[r], runs: runs), of: runs, raw: raw, rule: rule, path: path,
+          state: state)
+      }
+    }
+  }
+
+  private static let anchorIndex = AnchorIndex(SecretRules.all)
+
+  /// All rule anchors keyed by first byte, so one pass over the strings finds every rule's
+  /// candidate runs (instead of one memmem pass per anchor over the whole binary).
+  private struct AnchorIndex {
+    struct Anchor {
+      var bytes: [UInt8]
+      var ignoreCase: Bool
+      var rule: Int
+    }
+    var anchors: [Anchor] = []
+    var byFirstByte = [[Int]](repeating: [], count: 256)
+    var ruleCount: Int
+
+    init(_ rules: [SecretRule]) {
+      ruleCount = rules.count
+      for (r, rule) in rules.enumerated() {
+        for a in rule.anchors {
+          let bytes = Array((rule.anchorsIgnoreCase ? a.lowercased() : a).utf8)
+          guard let first = bytes.first else { continue }
+          anchors.append(Anchor(bytes: bytes, ignoreCase: rule.anchorsIgnoreCase, rule: r))
+          byFirstByte[Int(first)].append(anchors.count - 1)
+          if rule.anchorsIgnoreCase, first >= 0x61, first <= 0x7a {
+            byFirstByte[Int(first & ~0x20)].append(anchors.count - 1)
+          }
+        }
+      }
+    }
+
+    /// Per rule, the indices of runs containing at least one of its anchors.
+    func runsContainingAnchors(_ raw: UnsafeRawBufferPointer, runs: [Range<Int>]) -> [Set<Int>] {
+      var hits = [Set<Int>](repeating: [], count: ruleCount)
+      for (index, run) in runs.enumerated() {
+        var i = run.lowerBound
+        while i < run.upperBound {
+          for a in byFirstByte[Int(raw[i])] where !hits[anchors[a].rule].contains(index) {
+            let anchor = anchors[a]
+            guard i + anchor.bytes.count <= run.upperBound else { continue }
+            var k = 1
+            while k < anchor.bytes.count {
+              var b = raw[i + k]
+              if anchor.ignoreCase, b >= 0x41, b <= 0x5a { b |= 0x20 }
+              if b != anchor.bytes[k] { break }
+              k += 1
+            }
+            if k == anchor.bytes.count { hits[anchor.rule].insert(index) }
+          }
+          i += 1
+        }
+      }
+      return hits
+    }
+  }
+
+  /// Printable ASCII runs (>= minStringLength) in the given regions, split at 64 KiB.
+  private static func printableRuns(_ raw: UnsafeRawBufferPointer, regions: [Range<Int>])
+    -> [Range<Int>]
+  {
+    var runs: [Range<Int>] = []
+    for region in regions {
+      var runStart = -1
+      var i = region.lowerBound
+      while i <= region.upperBound {
+        let printable: Bool
+        if i < region.upperBound {
+          let b = raw[i]
+          printable = (b >= 0x20 && b < 0x7f) || b == 0x0a || b == 0x0d || b == 0x09
+        } else {
+          printable = false
+        }
+        if printable {
+          if runStart < 0 { runStart = i }
+          if i - runStart >= 65536 {  // split pathological runs
+            runs.append(runStart..<i + 1)
+            runStart = -1
+          }
+        } else if runStart >= 0 {
+          if i - runStart >= minStringLength { runs.append(runStart..<i) }
+          runStart = -1
+        }
+        i += 1
+      }
+    }
+    return runs
+  }
+
+  /// Adds neighbouring runs within 256 bytes so context-sensitive validators (e.g. the AWS key
+  /// pairing, which looks ~200 bytes around a match) see the same surroundings as before.
+  private static func withContext(_ hits: Set<Int>, runs: [Range<Int>]) -> [Int] {
+    var out = Set<Int>()
+    for h in hits {
+      out.insert(h)
+      var i = h - 1
+      while i >= 0 && runs[h].lowerBound - runs[i].upperBound <= 256 {
+        out.insert(i)
+        i -= 1
+      }
+      i = h + 1
+      while i < runs.count && runs[i].lowerBound - runs[h].upperBound <= 256 {
+        out.insert(i)
+        i += 1
+      }
+    }
+    return out.sorted()
+  }
+
+  /// Runs `rule` over the selected runs, joined with a 0x01 separator (never matched by any rule).
+  private func scanRuns(
+    _ indices: [Int], of runs: [Range<Int>], raw: UnsafeRawBufferPointer, rule: SecretRule,
+    path: String, state: State
+  ) {
     var buffer: [UInt8] = []
     var starts: [(buf: Int, file: Int)] = []
     func flush() {
       guard !buffer.isEmpty else { return }
       let ns = NSString(string: String(decoding: buffer, as: UTF8.self))
-      for hit in matches(in: ns, inBinary: true) {
-        // Binary search the run containing the match.
+      for hit in matches(in: ns, inBinary: true, rules: [rule]) {
         var lo = 0
         var hi = starts.count - 1
         while lo < hi {
@@ -352,49 +474,28 @@ public struct SecretsPlugin: ScannerPlugin {
       buffer.removeAll(keepingCapacity: true)
       starts.removeAll(keepingCapacity: true)
     }
-
-    func append(_ raw: UnsafeRawBufferPointer, _ from: Int, _ to: Int) {
-      guard to - from >= Self.minStringLength else { return }
-      starts.append((buffer.count, from))
-      buffer.append(contentsOf: raw[from..<to])
+    for i in indices {
+      let run = runs[i]
+      starts.append((buffer.count, run.lowerBound))
+      buffer.append(contentsOf: raw[run])
       buffer.append(0x01)
       if buffer.count >= Self.chunkBytes { flush() }
-    }
-    data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-      for region in regions {
-        var runStart = -1
-        var i = region.lowerBound
-        while i <= region.upperBound {
-          let printable: Bool
-          if i < region.upperBound {
-            let b = raw[i]
-            printable = (b >= 0x20 && b < 0x7f) || b == 0x0a || b == 0x0d || b == 0x09
-          } else {
-            printable = false
-          }
-          if printable {
-            if runStart < 0 { runStart = i }
-            if i - runStart >= 65536 {  // split pathological runs
-              append(raw, runStart, i + 1)
-              runStart = -1
-            }
-          } else if runStart >= 0 {
-            append(raw, runStart, i)
-            runStart = -1
-          }
-          i += 1
-        }
-      }
     }
     flush()
   }
 
   // MARK: - Matching
 
-  private func matches(in ns: NSString, inBinary: Bool) -> [Hit] {
+  private func matches(
+    in ns: NSString, inBinary: Bool, rules: [SecretRule] = SecretRules.all
+  ) -> [Hit] {
     var out: [Hit] = []
     let full = NSRange(location: 0, length: ns.length)
-    for rule in SecretRules.all {
+    for rule in rules {
+      let options: NSString.CompareOptions = rule.anchorsIgnoreCase ? [.caseInsensitive] : []
+      guard
+        rule.anchors.contains(where: { ns.range(of: $0, options: options).location != NSNotFound })
+      else { continue }
       for m in rule.regex.matches(in: ns as String, range: full) {
         let range = rule.group < m.numberOfRanges ? m.range(at: rule.group) : m.range
         guard range.location != NSNotFound else { continue }

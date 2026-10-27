@@ -23,6 +23,10 @@ struct SecretRule: @unchecked Sendable {
   var findingID: String
   var title: String
   var regex: NSRegularExpression
+  /// ASCII literals of which every match contains at least one. Text that contains none is
+  /// skipped without running the regex (the regex dominates scan time on large binaries).
+  var anchors: [String]
+  var anchorsIgnoreCase = false
   /// Capture group holding the secret value (0 = whole match).
   var group: Int = 0
   var severity: Severity
@@ -88,6 +92,7 @@ enum SecretRules {
       regex: rx(
         "-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:.{0,16384}?-----END (?:[A-Z]+ )*PRIVATE KEY-----)?",
         .dotMatchesLineSeparators),
+      anchors: ["-----BEGIN "],
       severity: .high, confidence: .high, status: .confirmed,
       description: "A PEM encoded private key is stored in the app package.",
       impact:
@@ -104,6 +109,7 @@ enum SecretRules {
     SecretRule(
       name: "aws-access-key-id", findingID: "IOS-SECRET-002", title: "AWS access key ID",
       regex: rx("\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"),
+      anchors: ["AKIA", "ASIA"],
       severity: .medium, confidence: .medium, status: .potential,
       description: "A string shaped like an AWS access key ID is present.",
       impact: "Together with its secret key it grants AWS API access with the key's permissions.",
@@ -132,6 +138,7 @@ enum SecretRules {
       name: "gcp-service-account", findingID: "IOS-SECRET-003",
       title: "Google Cloud service account credentials",
       regex: rx("\"type\"\\s*:\\s*\"service_account\""),
+      anchors: ["service_account"],
       severity: .high, confidence: .high, status: .confirmed,
       description: "A Google Cloud service account JSON with a private key is present.",
       impact: "The key authenticates as the service account to Google Cloud APIs.",
@@ -151,6 +158,7 @@ enum SecretRules {
     SecretRule(
       name: "google-api-key", findingID: "IOS-SECRET-004", title: "Google API key",
       regex: rx("AIza[0-9A-Za-z_\\-]{35}"),
+      anchors: ["AIza"],
       severity: .info, confidence: .high, status: .informational,
       description:
         "A Google API key is present. Firebase and Maps keys are designed to be embedded in clients; they identify the project and are not secrets by themselves.",
@@ -162,6 +170,7 @@ enum SecretRules {
       name: "firebase-database-url", findingID: "IOS-SECRET-006",
       title: "Firebase Realtime Database URL",
       regex: rx("https://[a-z0-9-]+(?:\\.[a-z0-9-]+)?\\.firebaseio\\.com", .caseInsensitive),
+      anchors: ["firebaseio"], anchorsIgnoreCase: true,
       severity: .info, confidence: .high, status: .informational, credential: false,
       description: "The app references a Firebase Realtime Database.",
       impact: "World-readable or writable security rules expose all data in the database.",
@@ -169,6 +178,7 @@ enum SecretRules {
     SecretRule(
       name: "stripe-secret-key", findingID: "IOS-SECRET-007", title: "Stripe live secret key",
       regex: rx("\\bsk_live_[0-9A-Za-z]{16,}"),
+      anchors: ["sk_live_"],
       severity: .high, confidence: .high, status: .confirmed,
       description: "A Stripe live secret key is present.",
       impact: "Full access to the Stripe account's API, including refunds and customer data.",
@@ -177,6 +187,7 @@ enum SecretRules {
       name: "stripe-restricted-key", findingID: "IOS-SECRET-008",
       title: "Stripe live restricted key",
       regex: rx("\\brk_live_[0-9A-Za-z]{16,}"),
+      anchors: ["rk_live_"],
       severity: .medium, confidence: .high, status: .confirmed,
       description: "A Stripe live restricted key is present.",
       impact: "Access limited to the permissions granted to the restricted key.",
@@ -185,6 +196,7 @@ enum SecretRules {
       name: "stripe-publishable-key", findingID: "IOS-SECRET-009",
       title: "Stripe live publishable key",
       regex: rx("\\bpk_live_[0-9A-Za-z]{16,}"),
+      anchors: ["pk_live_"],
       severity: .info, confidence: .high, status: .informational,
       description:
         "A Stripe publishable key is present; these are meant to be embedded in clients.",
@@ -192,6 +204,7 @@ enum SecretRules {
     SecretRule(
       name: "github-token", findingID: "IOS-SECRET-010", title: "GitHub token",
       regex: rx("\\bgh[pousr]_[A-Za-z0-9]{36}\\b"),
+      anchors: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
       severity: .high, confidence: .high, status: .confirmed,
       description: "A GitHub personal access, OAuth or app token is present.",
       impact: "Grants repository or API access with the token's scopes.",
@@ -199,6 +212,7 @@ enum SecretRules {
     SecretRule(
       name: "slack-token", findingID: "IOS-SECRET-011", title: "Slack token",
       regex: rx("\\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+      anchors: ["xox"],
       severity: .high, confidence: .high, status: .confirmed,
       description: "A Slack API token is present.",
       impact: "Grants access to Slack workspace data and actions with the token's scopes.",
@@ -206,6 +220,7 @@ enum SecretRules {
     SecretRule(
       name: "jwt", findingID: "IOS-SECRET-012", title: "JSON Web Token embedded",
       regex: rx("\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*"),
+      anchors: ["eyJ"],
       severity: .medium, confidence: .medium, status: .potential,
       description: "A JWT is present. It may be a long-lived credential or a harmless sample.",
       impact: "A valid token can be replayed against the API it was issued for.",
@@ -223,6 +238,7 @@ enum SecretRules {
       regex: rx(
         "(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*(?:password|passwd|api_?secret|client_?secret|secret)[\"']?\\s*[:=]\\s*[\"']([^\"'\\x00-\\x1f]{8,})[\"']",
         [.caseInsensitive, .anchorsMatchLines]),
+      anchors: ["passw", "secret"], anchorsIgnoreCase: true,
       group: 1, severity: .medium, confidence: .medium, status: .potential,
       description:
         "A value is assigned to a name containing password/secret. Heuristic: high-entropy values without placeholder text.",

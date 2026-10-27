@@ -233,6 +233,22 @@ private func secretsIPA(_ files: [String: String], main: Data? = nil) -> IPABuil
     #expect(!(try reportJSON(plugin, b)).contains(github))
   }
 
+  // The anchor prefilter must keep neighbouring strings so the AWS id/secret pairing still sees
+  // the secret stored as a separate C string, and must honour case-insensitive rules.
+  @Test func binaryPrefilterKeepsContextAndCaseInsensitiveRules() throws {
+    let img = hardenedImage {
+      $0.blobs = [
+        (0x2000, utf8("aws_access_key_id=\(aws)\0\u{2}aws_secret_access_key=\(awsSecret)\0")),
+        (0x2800, utf8("DB_PASSWORD = \"Zq8#Lm2!Vx7@Rt4$\"\0")),
+        (0x3000, utf8("HTTPS://DEMO-APP.FIREBASEIO.COM/\0")),
+      ]
+    }
+    let r = try run(plugin, secretsIPA([:], main: img.data()))
+    #expect(r.finding("IOS-SECRET-002")?.severity == .high)
+    #expect(r.finding("IOS-SECRET-013") != nil)
+    #expect(r.finding("IOS-SECRET-006") != nil)
+  }
+
   @Test func encryptedRangeIsSkippedAndOutcomeIsPartial() throws {
     let other = "gh" + "s_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
     let img = hardenedImage {

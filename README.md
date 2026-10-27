@@ -54,7 +54,7 @@ Every finding has `severity` and `confidence` (independent of each other), a `st
 - No disassembly or reachability analysis: API findings prove linkage, not use. No dyld chained-fixups parsing.
 - Statically linked SDKs (SwiftPM/CocoaPods static libraries) are not separate components. SDK→purl mapping is a small hand-written table, so OSV matching covers only those SDKs, and only when the version confidence is high.
 - No runtime or dynamic testing, traffic interception or backend testing. Dynamic MASTG tests are listed as `requires_dynamic_analysis`.
-- Scanning is single-threaded; a 57 MB IPA takes about 9 s (release build, Apple Silicon).
+- Scanning is single-threaded; a 57 MB IPA takes about 1.5 s (release build, Apple Silicon).
 
 ## Untrusted-input hardening
 
