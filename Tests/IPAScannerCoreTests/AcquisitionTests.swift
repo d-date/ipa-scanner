@@ -10,6 +10,52 @@ import Testing
   #expect(Date().timeIntervalSince(start) < 4)
 }
 
+@Test func processRunnerKillsTheWholeProcessGroupOnTimeout() throws {
+  // A child that ignores SIGTERM and leaves a grandchild holding stdout open: only killing the
+  // process group ends both promptly.
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  let pidFile = dir.appendingPathComponent("grandchild.pid")
+  let script = dir.appendingPathComponent("stubborn.sh")
+  try """
+  #!/bin/sh
+  trap '' TERM
+  sleep 30 &
+  echo $! > "\(pidFile.path)"
+  wait
+  """.write(to: script, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+
+  let start = Date()
+  let out = try ProcessRunner.run(script, [], timeout: 0.5)
+  #expect(out.timedOut)
+  #expect(Date().timeIntervalSince(start) < 4)
+  let pid = try #require(
+    Int32(
+      String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+  // The grandchild must be gone. In a container PID 1 may never reap orphans, so a zombie
+  // (state Z in /proc) counts as dead.
+  func isAlive(_ pid: Int32) -> Bool {
+    guard kill(pid, 0) == 0 else { return false }
+    #if os(Linux)
+      if let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+        let close = stat.lastIndex(of: ")")
+      {
+        return !stat[stat.index(after: close)...].trimmingCharacters(in: .whitespaces)
+          .hasPrefix("Z")
+      }
+    #endif
+    return true
+  }
+  var alive = true
+  for _ in 0..<20 where alive {
+    alive = isAlive(pid)
+    if alive { usleep(100_000) }
+  }
+  #expect(!alive)
+  if alive { kill(pid, SIGKILL) }
+}
+
 @Test func redactorRemovesEmailsAndTokens() {
   let token = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
   let text = Redactor.redact(

@@ -69,4 +69,4 @@ Not verified:
 * The SDK purl table has not been checked against real SDK binaries.
 
 Follow-ups: CMS signature verification, dyld chained-fixups import parsing, statically linked SDK detection,
-faster secret scanning (the regex pass dominates the 9 s runtime), process-group kill for ipatool children.
+a real App Store (FairPlay) acquisition run, SDK purl table validation against real SDKs.
