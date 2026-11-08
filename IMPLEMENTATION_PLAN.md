@@ -46,7 +46,8 @@ Cryptographic verification of the code signature (CMS) and provisioning profile 
 
 ## 3. External tool facts (checked 2026-10-26)
 
-* `DrWhax/ipatool` is a fork of `majd/ipatool` (MIT), 28 commits ahead / 1 behind; additions are FairPlay commands:
+* 2026-11-08: `github.com/DrWhax/ipatool` now returns 404 (deleted or private). The official `majd/ipatool` 2.7.0 (Homebrew) has no `fairplay-decrypt`; the integration detects this and reports `fairplay: unsupported`.
+* `DrWhax/ipatool` was a fork of `majd/ipatool` (MIT), 28 commits ahead / 1 behind; additions are FairPlay commands:
   `fairplay-doctor`, `fairplay-decrypt --input --model --output --report [--force]`, `fairplay-enroll`, and
   `download ... --fairplay-decrypt --fairplay-model --fairplay-output --fairplay-report`.
 * Decryption requires a private, account-bound enrollment model and a specific `fairplayd` build; runs on macOS/Linux only;

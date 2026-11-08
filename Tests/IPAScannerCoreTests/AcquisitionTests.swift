@@ -120,7 +120,8 @@ private struct FakeIpatool {
 }
 
 @Test func ipatoolVersionIsParsed() throws {
-  #expect(try FakeIpatool().tool.version() == "ipatool 2.9.9")
+  #expect(try FakeIpatool().tool.version() == "2.9.9")
+  #expect(Ipatool.parseVersion("ipatool version 2.7.0\n") == "2.7.0")
 }
 
 @Test func ipatoolRetriesThenSucceeds() throws {

@@ -28,13 +28,13 @@ Exit codes: `0` scan ok and nothing at/above `--fail-on`; `1` scan or acquisitio
 
 ## App Store acquisition (ipatool)
 
-`--bundle-id` / `--app-id` call [`ipatool`](https://github.com/DrWhax/ipatool). Authenticate once with `ipatool auth login`; ipa-scanner never handles Apple ID credentials and discards the output of `ipatool auth info`. Downloads are retried (3 attempts, exponential backoff, 30 min timeout), go to `<output>/acquired/` (0700), and the IPA SHA-256, ipatool version, App ID and attempt count are recorded in the report.
+`--bundle-id` / `--app-id` call [`ipatool`](https://github.com/majd/ipatool) (`brew install ipatool`). Authenticate once with `ipatool auth login`; ipa-scanner never handles Apple ID credentials and discards the output of `ipatool auth info`. Downloads are retried (3 attempts, exponential backoff, 30 min timeout), go to `<output>/acquired/` (0700), and the IPA SHA-256, ipatool version, App ID and attempt count are recorded in the report.
 
 ### FairPlay
 
 App Store binaries are FairPlay-encrypted. Encryption covers only the `__TEXT` crypt range, so the following still work on encrypted binaries: load commands, PIE/W^X flags, linked libraries, rpaths, symbol imports, code signature and entitlements, Info.plist, and resources. String-level secret scanning of the encrypted range does not work and is reported as `partial`.
 
-With `--fairplay-model`, ipa-scanner runs the DrWhax fork's `ipatool fairplay-decrypt`. That command needs a private, account-bound enrollment model and a specific `fairplayd` build on a supported host; see the ipatool README. If decryption is unsupported or fails, the scan continues on the encrypted IPA and the report records `fairplay: failed|unsupported` with a reason. ipa-scanner has no decryption code of its own.
+With `--fairplay-model`, ipa-scanner runs `ipatool fairplay-decrypt`, a command that only the DrWhax fork of ipatool provided. As of 2026-11-08 that fork (`github.com/DrWhax/ipatool`) returns 404, and the official ipatool has no decryption, so in practice decryption is unavailable and scans of App Store downloads run on the encrypted binary (`fairplay: unsupported`). That command needs a private, account-bound enrollment model and a specific `fairplayd` build on a supported host; see the ipatool README. If decryption is unsupported or fails, the scan continues on the encrypted IPA and the report records `fairplay: failed|unsupported` with a reason. ipa-scanner has no decryption code of its own.
 
 ## What is checked
 

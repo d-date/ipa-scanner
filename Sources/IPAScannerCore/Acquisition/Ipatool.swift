@@ -56,8 +56,12 @@ public struct Ipatool: Sendable {
 
   public func version() -> String? {
     guard let out = try? run(["--version"]), out.exitCode == 0 else { return nil }
-    return String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(
-      in: .whitespacesAndNewlines)
+    return Self.parseVersion(String(decoding: out.stdout, as: UTF8.self))
+  }
+
+  /// `ipatool --version` prints e.g. "ipatool version 2.7.0"; keep only the version token.
+  static func parseVersion(_ output: String) -> String? {
+    output.split(whereSeparator: \.isWhitespace).last.map(String.init)
   }
 
   /// True when `ipatool auth info` succeeds. Its output contains the account e-mail and is discarded.
